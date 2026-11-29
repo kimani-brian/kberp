@@ -54,6 +54,19 @@ curl -fsS https://erp.example.com/health
 
 `make prod-init` deliberately does not load demo data. A rehearsal environment
 can use `kberp init --with-demo` through the same Compose command instead.
+If a database was initially installed with demo data and must be emptied before
+go-live, use the destructive cleanup after taking a verified backup:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.yml \
+  -f deploy/docker-compose.prod.yml exec -T web kberp clean-demo
+# add --yes to actually delete
+```
+
+It removes business documents, chatter, sessions, demo masters and every
+partner except the administrator's own contact, while keeping reference data
+such as menus, accounts, journals and locations. Run it only on a fresh
+database; it cannot distinguish demo documents from real ones.
 
 Check the running build hash before signing off:
 
