@@ -1,4 +1,4 @@
-.PHONY: help venv install client-install client-check up down logs reset init seed run worker test lint typecheck fmt check check-menus check-views bench backup-drill smoke smoke-menus smoke-controls smoke-all build-id deploy demo demo-reset
+.PHONY: help venv install client-install client-check up down logs reset init seed run worker test lint typecheck fmt check check-menus check-views bench backup-drill smoke smoke-menus smoke-controls smoke-all build-id deploy demo demo-reset prod-check prod-up prod-down prod-metrics
 
 PY := .venv/bin/python
 PIP := .venv/bin/pip
@@ -25,6 +25,11 @@ help:
 	@echo "make smoke-all     run all three browser suites"
 	@echo "make build-id      print the source hash baked into the container"
 	@echo "make deploy        rebuild web/worker after a code change"
+	@echo "make prod-check    validate .env.production before starting the stack"
+	@echo "make prod-up       start the TLS-proxied production-shaped stack"
+	@echo "make prod-init     install metadata and reference data on that stack"
+	@echo "make prod-metrics  start the internal Prometheus scraper"
+	@echo "make prod-down     stop the production-shaped stack"
 	@echo "make check-menus / check-views   metadata parity checks"
 	@echo "make reset     drop and recreate the database (destructive)"
 
@@ -73,6 +78,25 @@ demo:
 demo-reset:
 	docker compose down -v
 	@$(MAKE) demo
+
+PROD_COMPOSE = --env-file .env.production -f docker-compose.yml -f deploy/docker-compose.prod.yml
+
+prod-check:
+	$(PY) -m kberp.cli prod-check --file .env.production
+
+prod-up: prod-check
+	docker compose $(PROD_COMPOSE) up -d --build
+	@echo "TLS proxy is listening on 80/443; see deploy/README.md"
+
+prod-init:
+	docker compose $(PROD_COMPOSE) exec -T web kberp init
+
+prod-metrics: prod-check
+	docker compose $(PROD_COMPOSE) --profile metrics up -d prometheus
+	@echo "Prometheus: http://127.0.0.1:9090"
+
+prod-down:
+	docker compose $(PROD_COMPOSE) down
 
 run: db-ready
 	$(PY) -m kberp.cli run --reload

@@ -44,6 +44,8 @@ surfaces so tables and forms stay calm.
 | [`docs/runbook.md`](docs/runbook.md) | Daily operations, health checks and common incidents |
 | [`docs/cutover.md`](docs/cutover.md) | Go-live gates, change window, reconciliation and hypercare |
 | [`docs/rollback.md`](docs/rollback.md) | Rollback triggers, restore procedure and post-mortem |
+| [`deploy/README.md`](deploy/README.md) | TLS proxy, production settings, metrics and off-host backups |
+| [`docs/browser-matrix.md`](docs/browser-matrix.md) | Pre-go-live browser coverage record |
 
 ## Quick start
 

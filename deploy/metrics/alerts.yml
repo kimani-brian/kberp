@@ -1,0 +1,44 @@
+groups:
+  - name: kberp
+    rules:
+      - alert: KberpHighErrorRate
+        expr: |
+          sum(rate(kberp_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(kberp_http_requests_total[5m])), 1) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KB ERP 5xx rate above 1% for five minutes"
+          runbook: "docs/runbook.md section 4"
+
+      - alert: KberpSlowRequests
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, endpoint) (rate(kberp_http_request_duration_seconds_bucket[5m]))
+          ) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KB ERP p95 latency above 800 ms on {{ $labels.endpoint }}"
+          runbook: "docs/runbook.md section 2"
+
+      - alert: KberpOutboxBacklog
+        expr: kberp_outbox_pending_events > 500
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KB ERP outbox has more than 500 pending events"
+          runbook: "docs/runbook.md section 4"
+
+      - alert: KberpOutboxFailures
+        expr: kberp_outbox_failed_events > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "KB ERP has failed outbox events; inspect error before retrying"
+          runbook: "docs/runbook.md section 4"

@@ -1,0 +1,87 @@
+# Production overlay for docker-compose.yml.
+#
+#   cp .env.production.example .env.production   # replace the placeholders
+#   make prod-check
+#   make prod-up
+#   make prod-metrics                            # optional local Prometheus
+#
+# The base file still builds the image and defines db/redis/web/worker. This
+# overlay removes host ports for the internal services, adds a TLS proxy, and
+# forces production settings. It is a reference, not a turn-key internet
+# deployment: certificates, DNS, firewall rules and off-host backups remain
+# deployment responsibilities.
+
+services:
+  db:
+    restart: unless-stopped
+    ports: []
+    env_file:
+      - .env.production
+
+  redis:
+    restart: unless-stopped
+
+  web:
+    restart: unless-stopped
+    ports: []
+    env_file:
+      - .env.production
+    environment:
+      KB_DB_HOST: db
+      KB_DB_PORT: 5432
+      KB_REDIS_URL: redis://redis:6379/0
+      KB_DEBUG: "0"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      KB_DB_HOST: db
+      KB_DB_PORT: 5432
+      KB_REDIS_URL: redis://redis:6379/0
+      KB_DEBUG: "0"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: kberp_proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/kberp.conf:/etc/nginx/conf.d/kberp.conf:ro
+      - ./deploy/nginx/proxy_headers.conf:/etc/nginx/kberp_proxy_headers.conf:ro
+      - ./deploy/certs:/etc/nginx/certs:ro
+    depends_on:
+      - web
+
+  # Optional. Scrapes the app over the internal Compose network and keeps the
+  # token-protected /metrics endpoint off the public listener.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles:
+      - metrics
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./deploy/metrics/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/metrics/alerts.yml:/etc/prometheus/rules/alerts.yml:ro
+      - ./deploy/secrets/kberp_metrics_token:/etc/prometheus/secrets/kberp_metrics_token:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      - web
+
+volumes:
+  prometheus-data:
