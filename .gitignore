@@ -10,6 +10,8 @@ __pycache__/
 # Environment
 .env
 .env.local
+.env.production
+.env.prod
 
 # Node / assets
 node_modules/
@@ -31,3 +33,7 @@ var/
 
 # Generated
 graphify-out/
+
+# Deployment secrets
+deploy/certs/
+deploy/secrets/

@@ -14,6 +14,8 @@ from .config import Settings
 from .db import Database
 from .demo import DemoError
 from .demo import seed as seed_demo
+from .demo_cleanup import clean_demo
+from .deploy import check_env_file
 from .env import Env
 from .installer import Installer
 from .migration import KINDS, import_file, write_templates
@@ -71,6 +73,16 @@ def cmd_demo(args: argparse.Namespace) -> int:
         return 0
     finally:
         db.close()
+
+
+def cmd_prod_check(args: argparse.Namespace) -> int:
+    problems = check_env_file(Path(args.file))
+    if problems:
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 1
+    print(f"production environment checks passed: {args.file}")
+    return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -228,6 +240,20 @@ def cmd_templates(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_clean_demo(args: argparse.Namespace) -> int:
+    if not args.yes:
+        print(
+            "This deletes every business document and all partners except the "
+            "administrator's contact. Re-run with --yes to confirm.",
+            file=sys.stderr,
+        )
+        return 2
+    summary = clean_demo(_settings())
+    print(f"removed {summary['transaction_rows']:,} rows from {summary['tables']} tables")
+    print(f"remaining partners: {summary['remaining_partners']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kberp", description="KB ERP")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -242,6 +268,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser("demo", help="load the scripted demo document chain")
     demo.set_defaults(func=cmd_demo)
+
+    prod_check = sub.add_parser("prod-check", help="validate a production env file")
+    prod_check.add_argument("--file", default=".env.production")
+    prod_check.set_defaults(func=cmd_prod_check)
 
     run = sub.add_parser("run", help="start the development web server")
     run.add_argument("--host", default=None)
@@ -284,6 +314,12 @@ def build_parser() -> argparse.ArgumentParser:
     templates = sub.add_parser("import-templates", help="write the CSV import templates")
     templates.add_argument("--dir", default=None, help="target directory")
     templates.set_defaults(func=cmd_templates)
+
+    clean = sub.add_parser(
+        "clean-demo", help="remove demo and transaction data before go-live"
+    )
+    clean.add_argument("--yes", action="store_true", help="confirm the destructive cleanup")
+    clean.set_defaults(func=cmd_clean_demo)
 
     return parser
 
