@@ -243,14 +243,13 @@ def cmd_templates(args: argparse.Namespace) -> int:
 def cmd_clean_demo(args: argparse.Namespace) -> int:
     if not args.yes:
         print(
-            "This deletes every business document and all partners except the "
-            "administrator's contact. Re-run with --yes to confirm.",
+            "This removes only records carrying a known demo marker. User-created "
+            "records are never deleted. Re-run with --yes to confirm.",
             file=sys.stderr,
         )
         return 2
     summary = clean_demo(_settings())
-    print(f"removed {summary['transaction_rows']:,} rows from {summary['tables']} tables")
-    print(f"remaining partners: {summary['remaining_partners']}")
+    print(f"removed {summary['removed']:,} demo-marked rows from {summary['tables']} tables")
     return 0
 
 
@@ -316,9 +315,9 @@ def build_parser() -> argparse.ArgumentParser:
     templates.set_defaults(func=cmd_templates)
 
     clean = sub.add_parser(
-        "clean-demo", help="remove demo and transaction data before go-live"
+        "clean-demo", help="remove only demo-marked records; user data is preserved"
     )
-    clean.add_argument("--yes", action="store_true", help="confirm the destructive cleanup")
+    clean.add_argument("--yes", action="store_true", help="confirm the targeted cleanup")
     clean.set_defaults(func=cmd_clean_demo)
 
     return parser

@@ -729,14 +729,14 @@ running stack and Chrome; set `CHROME_PATH` if needed). It signs in, opens all
 five apps and their first screens, checks search and kanban, creates a contact,
 creates and confirms a quotation, then creates and posts its invoice through
 object buttons. It also checks for console/network errors and that the build
-stamp matches the running image. All 21 checks pass against the rebuilt
+stamp matches the running image. All 22 checks pass against the rebuilt
 containers.
 
 `make smoke-menus` clicks every top-bar menu button and link in all five apps
 (**132 controls**) and `make smoke-controls` clicks every page-header control
 on each app's primary list (**50 controls**). Both pass with no blank screens,
 access-denied pages or JavaScript errors. `make smoke-all` runs all three
-suites: **203 browser checks in total**.
+suites: **204 browser checks in total**.
 
 The first demo attempt exposed the one operational trap worth recording: the
 Compose `web` and `worker` containers had been built five days earlier and were
@@ -767,15 +767,49 @@ invalidates the browser cache instead of leaving old CSS/JS behind.
 App homes no longer look like build artefacts. The "Available screens" chip
 panel, the "No screens yet" placeholder, the "Delivery phase: A1…" note, the
 app-summary line and the launcher's "Build status / walking skeleton" text are
-gone. Each app home now opens on a real dashboard — Directory, Sales, Ledger,
-Purchasing or Stock — with live KPI cards; Settings has its own administration
-dashboard. Navigation lives in the top menubar, which is where an Odoo-shaped
-product expects it. The source-hash stamp is shown only when `KB_DEBUG=1`; in a
-production deployment it disappears from the interface.
+gone. Opening an app now redirects to its first real window action in menu
+order — Contacts, Quotations, Invoices, RFQs or Receipts — exactly like Odoo.
+Client actions such as Dashboard/Overview are skipped because they point back
+to the app home and would loop. Users who cannot see an app root keep the plain
+shell page instead of being thrown into a 403. Settings keeps its small
+administration dashboard. Navigation lives in the top menubar.
 
-Regression coverage: `test_every_app_shell_renders` asserts the production
-copy and KPI cards, and the browser smoke suites navigate via the menubar
-instead of the removed quick links.
+The source-hash stamp is shown only when `KB_DEBUG=1`; in a production
+deployment it disappears from the interface.
+
+Record forms now use an Odoo-style two-column layout: the document and its
+tabs on the left, and a sticky chatter rail on the right with followers,
+activities, the note box and the message stream. The rail is 400 px wide; on
+narrow screens it stacks below the form. Both the server-rendered form and the
+KWL form renderer produce the same layout.
+
+Editable fields inside `record-form` are now field lines rather than rectangular
+boxes: label above, transparent background, no side/top border, a single
+underline that turns into a two-pixel focus line. Search, login and chatter note
+boxes keep their comfortable styling. Read-only values carry a dashed baseline
+so columns still line up.
+
+Regression coverage: `test_every_app_opens_on_its_first_menu` asserts the 302
+and the real action URL, `test_form_shows_chatter_in_a_right_hand_rail` checks
+the server-rendered rail, the browser smoke checks its position at 1280×720,
+and the browser suites navigate via the menubar instead of the removed quick
+links.
+
+### Demo cleanup and user data
+
+`kberp init --with-demo` and `kberp demo` seed demo partners, products, vendor
+prices and demonstration document chains. `make clean-demo` removes **only**
+rows carrying exact demo markers (known names, product codes, DEMO-* references
+and the seeded bank account/agreement/asset). It never truncates tables and
+never deletes a record a user created or renamed.
+
+An early version of this command truncated all transaction tables and deleted
+non-admin partners. That destroyed records created during development. It was a
+mistake. The command is now targeted, and the rule is recorded here: **never
+delete user-created business data without explicit, specific instruction.**
+A production database should be installed with `kberp init` (no `--with-demo`)
+rather than cleaned after the fact. The browser smoke suites create their own
+product and contact, so they work on either kind of database.
 
 ---
 

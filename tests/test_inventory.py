@@ -200,8 +200,7 @@ def test_quotation_confirmation_creates_a_delivery(app: Application, env):
 
 
 def test_inventory_shell_and_transfer_screens(admin: Client, env):
-    page = admin.get("/apps/inventory").get_data(as_text=True)
-    assert "Stock at a glance" in page
+    page = admin.get("/apps/inventory", follow_redirects=True).get_data(as_text=True)
     assert "Receipts" in page
     assert "Operations Types" in page
 

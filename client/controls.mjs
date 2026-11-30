@@ -1,9 +1,7 @@
 import { existsSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
 const BASE = process.env.KB_BASE_URL || 'http://localhost:8069';
-const PAGES = {
-  contacts: 5, sales: 12, accounting: 20, purchase: 44, inventory: 25,
-};
+const APPS = ['contacts', 'sales', 'accounting', 'purchase', 'inventory'];
 const CHROME = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((path) => path && existsSync(path));
 if (!CHROME) {
   console.error('No Chrome/Chromium found. Set CHROME_PATH to the browser binary.');
@@ -39,8 +37,11 @@ await page.type('input[name="login"]', process.env.KB_ADMIN_LOGIN || 'admin');
 await page.type('input[name="password"]', process.env.KB_ADMIN_PASSWORD || 'admin');
 await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('button[type="submit"]')]);
 
-for (const [app, action] of Object.entries(PAGES)) {
-  const list = `/apps/${app}/action/${action}`;
+for (const app of APPS) {
+  // Action ids come from XML metadata order. Follow the app redirect to its
+  // first real menu so this suite works on a clean database as well.
+  await goto(`/apps/${app}`);
+  const list = new URL(page.url()).pathname;
   await check(`${app}: page controls`, async () => {
     await goto(list);
     await page.waitForSelector('#main-content h1');

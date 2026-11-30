@@ -590,6 +590,33 @@ code { font-family: var(--kb-mono); font-size: 12px; }
 .input-textarea { resize: vertical; min-height: 76px; }
 .input-number { font-family: var(--kb-mono); }
 
+/* Record forms use Odoo's field lines: label above, value on an underline,
+   no rectangular box. Search, login and chatter keep their comfortable boxes. */
+.record-form .input {
+  padding: 6px 0;
+  border: 0;
+  border-bottom: 1px solid var(--kb-border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.record-form .input:hover:not(:focus) { border-bottom-color: var(--kb-primary); }
+.record-form .input:focus,
+.record-form .input:focus-visible {
+  outline: none;
+  border-bottom-color: var(--kb-focus);
+  box-shadow: 0 1px 0 var(--kb-focus);
+}
+.record-form input::placeholder,
+.record-form textarea::placeholder { color: var(--kb-text-muted); opacity: .75; }
+.record-form .readonly-value {
+  display: block;
+  min-height: 31px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--kb-border);
+}
+.record-form select.input { appearance: auto; }
+
 .checkbox { display: inline-flex; align-items: center; gap: 8px; padding-top: 6px; }
 .checkbox input { width: 16px; height: 16px; accent-color: var(--kb-primary); }
 
@@ -648,7 +675,92 @@ code { font-family: var(--kb-mono); font-size: 12px; }
   gap: var(--kb-space-2);
   padding-top: var(--kb-space-2);
 }
+
+/* Odoo-style form toolbar, status pipeline and totals. */
+.form-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--kb-space-2);
+  margin: 0 0 var(--kb-space-3);
+}
+.form-toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.toolbar-divider { width: 1px; height: 22px; background: var(--kb-border); margin: 0 var(--kb-space-1); }
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: var(--kb-radius-md);
+  background: var(--kb-surface);
+  color: var(--kb-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+}
+.tool-btn:hover:not(:disabled) { background: var(--kb-surface-alt); border-color: var(--kb-primary); color: var(--kb-primary); }
+.tool-btn:focus-visible { outline: 2px solid var(--kb-focus); outline-offset: 1px; }
+.tool-btn:disabled { opacity: .5; cursor: default; }
+.tool-btn-primary { background: var(--kb-primary); border-color: var(--kb-primary); color: #fff; }
+.tool-btn-primary:hover:not(:disabled) { background: var(--kb-primary-hover); border-color: var(--kb-primary-hover); color: #fff; }
+
+.record-title { display: flex; align-items: flex-start; gap: var(--kb-space-2); }
+.favourite-btn {
+  border: 0; background: transparent; color: var(--kb-text-muted);
+  padding: 4px; border-radius: var(--kb-radius-sm); cursor: pointer;
+}
+.favourite-btn:hover { color: var(--kb-warning); background: var(--kb-surface-alt); }
+.favourite-btn[aria-pressed="true"] { color: var(--kb-warning); }
+.favourite-btn svg { fill: none; }
+.favourite-btn[aria-pressed="true"] svg { fill: currentColor; }
+
+.form-status-row { display: flex; justify-content: flex-end; margin-bottom: var(--kb-space-3); }
+.status-flow { display: flex; flex-wrap: wrap; gap: 2px; }
+.status-step {
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--kb-text-muted);
+  background: var(--kb-surface-alt);
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%, 9px 50%);
+}
+.status-step:first-child { clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%); }
+.status-step.is-done { background: var(--kb-primary-soft); color: var(--kb-primary-hover); }
+.status-step.is-current { background: var(--kb-primary); color: #fff; }
+
+.line-toolbar { display: flex; flex-wrap: wrap; gap: var(--kb-space-3); margin-top: var(--kb-space-2); }
+.line-link {
+  border: 0; background: transparent; padding: 0; color: var(--kb-primary);
+  font: inherit; font-size: 12px; text-decoration: none; cursor: pointer;
+}
+.line-link:hover { text-decoration: underline; }
+
+.chatter-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: var(--kb-space-2) 0 var(--kb-space-3); }
+.form-totals {
+  margin: var(--kb-space-4) 0 var(--kb-space-2) auto;
+  width: min(320px, 100%);
+  border-top: 1px solid var(--kb-border);
+}
+.form-total-row {
+  display: flex; justify-content: space-between; gap: var(--kb-space-4);
+  padding: 6px 0; font-size: 13px;
+}
+.form-total-row strong { font-family: var(--kb-mono); font-weight: 600; }
 .danger-zone { margin-top: var(--kb-space-6); padding-top: var(--kb-space-4); border-top: 1px solid var(--kb-border); }
+
+/* Odoo-style record form: document on the left, chatter rail on the right. */
+.form-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  gap: var(--kb-space-4);
+  align-items: start;
+}
+.form-layout.is-single { grid-template-columns: minmax(0, 1fr); }
+.form-main { min-width: 0; }
+.chatter-side { min-width: 0; position: sticky; top: 68px; }
+.chatter-side .panel { margin-bottom: 0; max-height: calc(100vh - 84px); overflow-y: auto; }
 
 /* -- Smart buttons ------------------------------------------------------ */
 .smart-buttons { display: flex; flex-wrap: wrap; gap: var(--kb-space-2); margin-bottom: var(--kb-space-4); }
@@ -1025,6 +1137,9 @@ main.page.kwl-enter { opacity: 0; }
     left: var(--kb-space-2);
     max-width: none;
   }
+  .form-layout { grid-template-columns: minmax(0, 1fr); }
+  .chatter-side { position: static; }
+  .chatter-side .panel { max-height: none; overflow: visible; }
 }
 
 /* Keyboard users can jump the menubar; the link stays out of the way until

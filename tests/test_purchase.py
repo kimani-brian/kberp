@@ -140,7 +140,7 @@ def test_printable_order_includes_vendor_and_lines(admin: Client, env):
 
 
 def test_purchase_screens_are_available(admin: Client, env):
-    page = admin.get("/apps/purchase").get_data(as_text=True)
+    page = admin.get("/apps/purchase", follow_redirects=True).get_data(as_text=True)
     assert "Requests for Quotation" in page
     assert "Vendor Pricelists" in page
     aid = action_id(env, RFQ)

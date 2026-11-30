@@ -130,10 +130,26 @@ export interface FormReport {
   label: string;
 }
 
+export interface FormStage {
+  value: string;
+  label: string;
+  state: "done" | "current" | "todo";
+}
+
+export interface FormStatus {
+  name: string;
+  value: string | null;
+  options: SelectionOption[];
+  stages: FormStage[];
+  terminal: string | null;
+}
+
 export interface FormSpec {
   string: string;
   buttons: FormButton[];
   reports: FormReport[];
+  status: FormStatus | null;
+  totals: FormField[];
   groups: FormGroup[];
   pages: FormPage[];
 }

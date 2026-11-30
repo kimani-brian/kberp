@@ -133,7 +133,7 @@ def test_putaway_suggestion(env):
 
 
 def test_i3_screens_are_available(admin: Client, env):
-    page = admin.get("/apps/inventory").get_data(as_text=True)
+    page = admin.get("/apps/inventory", follow_redirects=True).get_data(as_text=True)
     for label in ("Replenishment", "Stock Valuation", "Performance", "Barcode Nomenclatures", "Routes"):
         assert label in page
     settings_id = _settings(env)

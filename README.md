@@ -19,8 +19,9 @@ agreements, approvals and landed costs. Accounting has a chart of accounts, a
 tax engine, immutable postings, payments, credit notes, currency differences,
 lock dates, assets, bank matching, eTIMS payloads and balanced statements.
 Inventory adds replenishment, perpetual valuation, barcode scanning and the full
-configuration set to counts, scrap, lots and traceability. Each app opens on a
-live dashboard rather than a development "Available screens" list.
+configuration set to counts, scrap, lots and traceability. Opening an app lands directly on its
+first real menu, the way Odoo does, rather than on a development "Available
+screens" list or a summary dashboard.
 
 The interface is sky blue on cloud white rather than Odoo's maroon: a deep sky
 for actions and links, a soft wash at the top of each page, and white work
@@ -46,6 +47,7 @@ surfaces so tables and forms stay calm.
 | [`docs/rollback.md`](docs/rollback.md) | Rollback triggers, restore procedure and post-mortem |
 | [`deploy/README.md`](deploy/README.md) | TLS proxy, production settings, metrics and off-host backups |
 | [`docs/browser-matrix.md`](docs/browser-matrix.md) | Pre-go-live browser coverage record |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release notes for v0.1.0 |
 
 ## Quick start
 
@@ -72,9 +74,20 @@ make worker         # outbox + scheduled jobs
 make check          # lint, types, client build, parity, tests
 make bench          # p95 list query on 10,000 partners
 make backup-drill   # dump, restore, compare 118 tables, measure RPO/RTO
-make smoke          # drive the running UI with Chrome (21 checks)
+make smoke          # drive the running UI with Chrome (22 checks)
 make smoke-all      # smoke + every top-bar menu + every page control
 ```
+
+If a development copy was installed with `kberp init --with-demo`, remove the
+demo-marked records before go-live. A production database should be installed
+with plain `kberp init` instead.
+
+```bash
+make clean-demo     # remove only demo-marked records; user data is kept
+```
+
+The browser smoke suites create their own product and contact, so they work on
+a clean database too.
 
 After changing Python, templates or the client bundle, rebuild the containers —
 they copy the source at image build time:

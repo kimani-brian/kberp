@@ -1,4 +1,4 @@
-.PHONY: help venv install client-install client-check up down logs reset init seed run worker test lint typecheck fmt check check-menus check-views bench backup-drill smoke smoke-menus smoke-controls smoke-all build-id deploy demo demo-reset prod-check prod-up prod-down prod-metrics
+.PHONY: help venv install client-install client-check up down logs reset init seed run worker test lint typecheck fmt check check-menus check-views bench backup-drill smoke smoke-menus smoke-controls smoke-all build-id deploy clean-demo demo demo-reset prod-check prod-up prod-down prod-metrics
 
 PY := .venv/bin/python
 PIP := .venv/bin/pip
@@ -19,12 +19,13 @@ help:
 	@echo "make check     lint + types + parity + tests"
 	@echo "make bench     p95 list query on 10,000 partners"
 	@echo "make backup-drill  dump, restore, compare and measure RPO/RTO"
-	@echo "make smoke         drive the running UI with Chrome (21 checks)"
+	@echo "make smoke         drive the running UI with Chrome (22 checks)"
 	@echo "make smoke-menus   click every top-bar menu in all five apps"
 	@echo "make smoke-controls click every page-header control in all five apps"
 	@echo "make smoke-all     run all three browser suites"
 	@echo "make build-id      print the source hash baked into the container"
 	@echo "make deploy        rebuild web/worker after a code change"
+	@echo "make clean-demo    remove only demo-marked records (user data kept)"
 	@echo "make prod-check    validate .env.production before starting the stack"
 	@echo "make prod-up       start the TLS-proxied production-shaped stack"
 	@echo "make prod-init     install metadata and reference data on that stack"
@@ -149,6 +150,9 @@ deploy:
 	docker compose up -d --build web worker
 	@until curl -fsS localhost:8069/readyz >/dev/null 2>&1; do sleep 1; done
 	@echo "running build: $$(curl -fsS localhost:8069/readyz | $(PY) -c 'import json,sys; print(json.load(sys.stdin)["build_id"])')"
+
+clean-demo:
+	$(PY) -m kberp.cli clean-demo --yes
 
 reset:
 	docker compose down -v
