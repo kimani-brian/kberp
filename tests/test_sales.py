@@ -196,12 +196,14 @@ def test_quotation_list_and_form_render_the_document_ui(admin: Client, env):
     assert order_name(env, order_id) in listing
 
     form = admin.get(f"/apps/sales/action/{aid}/{order_id}").get_data(as_text=True)
-    assert 'class="status-bar"' in form
-    assert "status-active" in form
+    assert 'class="status-flow"' in form
+    assert 'class="status-step' in form
     assert 'class="line-editor"' in form
     assert 'name="order_line[' in form
     assert 'formaction="' in form
-    assert "Totals" in form
+    assert 'class="form-totals"' in form
+    assert "Untaxed Amount" in form
+    assert "Total" in form
 
 
 def order_name(env: Env, order_id: int) -> str:

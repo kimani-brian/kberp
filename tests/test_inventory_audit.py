@@ -126,7 +126,7 @@ def test_package_is_carried_on_move_lines(env):
 
 
 def test_audit_screens_are_available(admin: Client, env):
-    page = admin.get("/apps/inventory").get_data(as_text=True)
+    page = admin.get("/apps/inventory", follow_redirects=True).get_data(as_text=True)
     for label in ("Physical Inventory", "Scrap", "Lots / Serial Numbers", "Moves History", "Traceability"):
         assert label in page
     count_id = env["inventory.stock_count"].create(

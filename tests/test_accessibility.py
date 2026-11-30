@@ -118,7 +118,7 @@ class Audit(HTMLParser):
 
 
 def audit_page(client: Client, path: str) -> list[str]:
-    response = client.get(path)
+    response = client.get(path, follow_redirects=True)
     assert response.status_code == 200, (path, response.status_code)
     parser = Audit()
     parser.feed(response.get_data(as_text=True))

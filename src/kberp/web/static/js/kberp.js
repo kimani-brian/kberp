@@ -88,6 +88,35 @@
     }
   });
 
+  // -- Record form extras -------------------------------------------------
+  document.addEventListener("click", (event) => {
+    const favorite = event.target.closest(".favourite-btn");
+    if (favorite) {
+      const pressed = favorite.getAttribute("aria-pressed") === "true";
+      favorite.setAttribute("aria-pressed", String(!pressed));
+      return;
+    }
+    const action = event.target.closest("[data-chatter-focus]");
+    if (!action) return;
+    const focus = action.dataset.chatterFocus;
+    if (focus === "activity") {
+      const details = $(".activity-form");
+      if (details) {
+        details.open = true;
+        const control = $("select, input", details);
+        if (control) control.focus();
+      }
+      return;
+    }
+    const type = $(".note-form input[name='message_type']");
+    if (type && action.dataset.messageType) type.value = action.dataset.messageType;
+    const body = $("#chatter-body");
+    if (body) {
+      body.placeholder = type?.value === "note" ? "Log an internal note\u2026" : "Write a message\u2026";
+      body.focus();
+    }
+  });
+
   // -- Flash messages -----------------------------------------------------
   $$(".flash").forEach((flash) => {
     const close = $(".flash-close", flash);
@@ -124,6 +153,11 @@
       field.name = field.name.replace(/\[new-\d+\]/, `[new-${next}]`);
       if ("value" in field && field.type !== "checkbox") field.value = "";
     });
+    const kind = button.dataset.lineKind || "product";
+    if (kind !== "product") {
+      const nameField = $$("[name]", clone).find((field) => field.name.endsWith("[name]"));
+      if (nameField) nameField.value = kind === "section" ? "Section" : "Note";
+    }
     body.appendChild(clone);
     const first = $("input, select", clone);
     if (first) first.focus();

@@ -80,22 +80,19 @@ def test_launcher_lists_five_apps_in_sequence(admin):
         assert f'href="/apps/{key}"' in grid
 
 
-def test_every_app_shell_renders(admin):
-    """App homes are production dashboards, not phase-labelled developer shells."""
-    for key, name, dashboard in (
-        ("contacts", "Contacts", "Directory at a glance"),
-        ("sales", "Sales", "Sales at a glance"),
-        ("accounting", "Accounting", "Ledger at a glance"),
-        ("purchase", "Purchase", "Purchasing at a glance"),
-        ("inventory", "Inventory", "Stock at a glance"),
-    ):
-        html = _html(admin.get(f"/apps/{key}"))
-        assert f"<h1>{name}</h1>" in html
-        assert dashboard in html
-        assert "kpi-card" in html
+def test_every_app_opens_on_its_first_menu(admin):
+    """Opening an app behaves like Odoo: land on the first real menu action."""
+    for key in ("contacts", "sales", "accounting", "purchase", "inventory"):
+        response = admin.get(f"/apps/{key}")
+        assert response.status_code == 302, key
+        target = response.headers["Location"]
+        assert "/action/" in target, (key, target)
+        page = admin.get(target)
+        assert page.status_code == 200, (key, target)
+        html = _html(page)
+        assert "<h1>" in html
         assert 'class="menubar"' in html
-        assert "/action/" in html
-        for dev_copy in ("Available screens", "Delivery phase", "No screens yet"):
+        for dev_copy in ("Available screens", "Delivery phase", "No screens yet", "at a glance"):
             assert dev_copy not in html
 
     launcher = _html(admin.get("/apps"))
@@ -122,6 +119,18 @@ def test_contacts_list_search_and_filter(admin, env):
     persons = _html(admin.get(url + "?filter=persons"))
     assert "Amina Wanjiru" in persons
     assert "Acme Trading" not in persons
+
+
+def test_form_shows_chatter_in_a_right_hand_rail(admin, env):
+    """Record forms put the document on the left and chatter on the right."""
+    aid = _contacts_action(env)
+    partner_id = env["core.partner"].create({"name": f"Chatter Rail {uuid.uuid4().hex[:6]}"})
+    html = _html(admin.get(f"/apps/contacts/action/{aid}/{partner_id}"))
+    assert 'class="form-layout"' in html
+    assert 'class="form-main"' in html
+    assert '<aside class="chatter-side"' in html
+    assert 'class="panel chatter"' in html
+    assert "Add note" in html
 
 
 def test_invoice_search_handles_many2one_fields(admin, env):

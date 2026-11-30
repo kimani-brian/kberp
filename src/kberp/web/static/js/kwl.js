@@ -503,14 +503,54 @@
   function meta2(name) {
     return document.querySelector(`meta[name="${name}"]`)?.content ?? "";
   }
+  var ICON_PATHS = {
+    check: "M5 13l4 4L19 7",
+    close: "M6 6l12 12M18 6L6 18",
+    eye: "M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z",
+    print: "M7 9V4h10v5M7 18H5a2 2 0 0 1-2-2v-4a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v4a2 2 0 0 1-2 2h-2M7 15h10v5H7z",
+    mail: "M3 5h18v14H3zM3 7l9 6 9-6",
+    note: "M4 20h4l11-11-4-4L4 16zM14 6l4 4",
+    clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
+    star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"
+  };
+  function icon(name, size = 15) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.75");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", ICON_PATHS[name] ?? "");
+    svg.appendChild(path);
+    return svg;
+  }
   function renderForm(payload, onSaved) {
     const fragment = document.createDocumentFragment();
     const suffix = payload.menu_id ? `?menu=${payload.menu_id}` : "";
     fragment.appendChild(breadcrumbs(payload.breadcrumbs));
+    const favourite = h("button", {
+      class: "favourite-btn",
+      type: "button",
+      "aria-label": "Mark as favourite",
+      "aria-pressed": "false"
+    });
+    favourite.appendChild(icon("star", 18));
+    favourite.addEventListener("click", () => {
+      favourite.setAttribute(
+        "aria-pressed",
+        favourite.getAttribute("aria-pressed") === "true" ? "false" : "true"
+      );
+    });
     fragment.appendChild(
       h(
         "header",
-        { class: "page-head" },
+        { class: "page-head record-title" },
+        favourite,
         h(
           "div",
           {},
@@ -519,13 +559,29 @@
         )
       )
     );
+    if (payload.spec.status) {
+      const status = payload.spec.status;
+      const flow = h("div", { class: "status-flow", role: "status", "aria-label": "Status" });
+      for (const stage of status.stages) {
+        flow.appendChild(h("span", { class: `status-step is-${stage.state}` }, stage.label));
+      }
+      if (status.terminal) {
+        flow.appendChild(h("span", { class: "status-step is-current" }, status.terminal));
+      }
+      fragment.appendChild(h("div", { class: "form-status-row" }, flow));
+    }
+    const layout = h("div", {
+      class: `form-layout${payload.record_id === null ? " is-single" : ""}`
+    });
+    const mainColumn = h("div", { class: "form-main" });
     const note = readOnlyNote(payload.can_create, payload.can_write);
-    if (note) fragment.appendChild(note);
+    if (note) mainColumn.appendChild(note);
     if (payload.record_id !== null && payload.smart_buttons.length) {
-      fragment.appendChild(smartButtons(payload));
+      mainColumn.appendChild(smartButtons(payload));
     }
     const canSave = payload.record_id === null ? payload.can_create : payload.can_write;
     const form = h("form", {
+      id: "record-form",
       method: "post",
       class: "record-form",
       action: payload.record_url,
@@ -539,44 +595,47 @@
         h("input", { type: "hidden", name: "menu", value: String(payload.menu_id) })
       );
     }
-    if (payload.spec.reports.length && payload.record_id !== null) {
-      const bar = h("div", {
-        class: "form-header-actions",
-        role: "group",
-        "aria-label": "Reports"
-      });
+    const toolbar = h("div", {
+      class: "form-toolbar",
+      role: "toolbar",
+      "aria-label": "Record actions"
+    });
+    const primaryGroup = h("div", { class: "form-toolbar-group" });
+    const saveButton = h("button", {
+      class: "tool-btn",
+      type: "submit",
+      form: "record-form",
+      disabled: !canSave
+    });
+    saveButton.appendChild(icon("check"));
+    saveButton.appendChild(document.createTextNode(" Save"));
+    primaryGroup.appendChild(saveButton);
+    const discard = h("a", { class: "tool-btn", href: `${payload.base_url}${suffix}` });
+    discard.appendChild(icon("close"));
+    discard.appendChild(document.createTextNode(" Discard"));
+    primaryGroup.appendChild(discard);
+    toolbar.appendChild(primaryGroup);
+    if (payload.record_id !== null) {
+      toolbar.appendChild(h("span", { class: "toolbar-divider", "aria-hidden": "true" }));
+      const actions = h("div", { class: "form-toolbar-group" });
       for (const report of payload.spec.reports) {
-        bar.appendChild(
-          h(
-            "a",
-            {
-              class: "btn",
-              href: `${payload.record_url}/report/${report.name}`,
-              target: "_blank",
-              rel: "noopener"
-            },
-            report.label
-          )
-        );
+        const link = h("a", {
+          class: "tool-btn",
+          href: `${payload.record_url}/report/${report.name}`,
+          target: "_blank",
+          rel: "noopener"
+        });
+        link.appendChild(icon(report.name === "quotation" ? "eye" : "print"));
+        link.appendChild(document.createTextNode(` ${report.label}`));
+        actions.appendChild(link);
       }
-      form.appendChild(bar);
-    }
-    if (payload.spec.buttons.length && payload.record_id !== null) {
-      const bar = h("div", {
-        class: "form-header-actions",
-        role: "group",
-        "aria-label": "Actions"
-      });
       for (const button of payload.spec.buttons) {
         if (button.visible === false) continue;
-        const control = h(
-          "button",
-          {
-            class: `btn ${button.name === "action_confirm" ? "btn-primary" : ""}`,
-            type: "button"
-          },
-          button.label
-        );
+        const control = h("button", {
+          class: `tool-btn${button.name === "action_confirm" ? " tool-btn-primary" : ""}`,
+          type: "button"
+        });
+        control.appendChild(document.createTextNode(button.label));
         control.addEventListener("click", () => {
           void (async () => {
             try {
@@ -599,29 +658,32 @@
             }
           })();
         });
-        bar.appendChild(control);
+        actions.appendChild(control);
       }
-      form.appendChild(bar);
+      toolbar.appendChild(actions);
     }
+    fragment.insertBefore(toolbar, fragment.firstChild);
     for (const group of payload.spec.groups) {
       form.appendChild(groupSection(group, payload.record));
     }
     if (payload.spec.pages.length) {
       form.appendChild(formTabs(payload));
     }
-    const saveButton = h(
-      "button",
-      { class: "btn btn-primary", type: "submit", disabled: !canSave },
-      "Save"
-    );
-    form.appendChild(
-      h(
-        "div",
-        { class: "form-actions" },
-        saveButton,
-        h("a", { class: "btn", href: `${payload.base_url}${suffix}` }, "Discard")
-      )
-    );
+    if (payload.spec.totals.length) {
+      const totals = h("div", { class: "form-totals" });
+      for (const total of payload.spec.totals) {
+        const label = total.label.replace("Untaxed", "Untaxed Amount").replace("Taxes", "Tax");
+        totals.appendChild(
+          h(
+            "div",
+            { class: "form-total-row" },
+            h("span", {}, label),
+            h("strong", {}, displayValue(payload.record[total.name], total.type, []))
+          )
+        );
+      }
+      form.appendChild(totals);
+    }
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (!canSave || saveButton.disabled) return;
@@ -674,13 +736,17 @@
         })();
       });
     }
-    fragment.appendChild(form);
+    mainColumn.appendChild(form);
+    layout.appendChild(mainColumn);
     if (payload.record_id !== null) {
-      fragment.appendChild(chatter(payload));
+      const side = h("aside", { class: "chatter-side", "aria-label": "Chatter" });
+      side.appendChild(chatter(payload));
       if (payload.can_unlink) {
-        fragment.appendChild(deleteForm(payload));
+        side.appendChild(deleteForm(payload));
       }
+      layout.appendChild(side);
     }
+    fragment.appendChild(layout);
     return fragment;
   }
   function widget(field, value) {
@@ -847,6 +913,10 @@
         });
     }
   }
+  function payloadAppKey() {
+    const parts = location.pathname.split("/");
+    return parts[2] ?? "sales";
+  }
   function linesWidget(field) {
     const wrap = h("div", { class: "line-editor", "data-field": field.name });
     const table = h("table", { class: "data-table line-table" });
@@ -867,22 +937,30 @@
     table.appendChild(body);
     wrap.appendChild(h("div", { class: "table-wrap" }, table));
     if (field.editable) {
-      const add = h("button", { class: "btn btn-sm add-line-btn", type: "button" }, "Add line");
-      add.addEventListener("click", () => {
+      const bar = h("div", { class: "line-toolbar", role: "group", "aria-label": "Add a line" });
+      const addLine = (kind) => {
         nextLine += 1;
-        body.appendChild(lineRow(field, {}, `new-${nextLine}`));
-        const last = body.lastElementChild;
-        last?.querySelector("input, select")?.focus();
-      });
-      wrap.appendChild(add);
+        const key = `new-${nextLine}`;
+        const row = lineRow(field, {}, key);
+        if (kind !== "product") {
+          const nameField = row.querySelector("[name$='[name]']");
+          if (nameField) nameField.value = kind === "section" ? "Section" : "Note";
+        }
+        body.appendChild(row);
+        row.querySelector("input, select")?.focus();
+      };
+      for (const [kind, label] of [
+        ["product", "Add a product"],
+        ["section", "Add a section"],
+        ["note", "Add a note"]
+      ]) {
+        const button = h("button", { class: "line-link", type: "button" }, label);
+        button.addEventListener("click", () => addLine(kind));
+        bar.appendChild(button);
+      }
+      bar.appendChild(h("a", { class: "line-link", href: `/apps/${payloadAppKey()}/action/1` }, "Catalog"));
+      wrap.appendChild(bar);
     }
-    wrap.appendChild(
-      h(
-        "p",
-        { class: "muted line-hint" },
-        "Quantities and prices recalculate the totals when you save."
-      )
-    );
     return wrap;
   }
   function lineRow(field, line, key) {
@@ -1089,6 +1167,39 @@
       postForm(payload, "follow", [], h("button", { class: "btn btn-sm", type: "submit" }, "Follow"))
     );
     section.appendChild(heading);
+    const actions = h("div", { class: "chatter-actions", role: "group", "aria-label": "Chatter actions" });
+    const focusComposer = (kind) => {
+      const type = noteForm.querySelector("input[name='message_type']");
+      if (type) type.value = kind;
+      const body = noteForm.querySelector("#chatter-body");
+      if (body) {
+        body.placeholder = kind === "note" ? "Log an internal note\u2026" : "Write a message\u2026";
+        body.focus();
+      }
+    };
+    for (const [label, glyph, kind] of [
+      ["Send message", "mail", "message"],
+      ["Log note", "note", "note"]
+    ]) {
+      const button = h("button", { class: "btn btn-sm", type: "button" });
+      button.appendChild(icon(glyph, 14));
+      button.appendChild(document.createTextNode(` ${label}`));
+      button.addEventListener("click", () => focusComposer(kind));
+      actions.appendChild(button);
+    }
+    const activityButton = h("button", { class: "btn btn-sm", type: "button" });
+    activityButton.appendChild(icon("clock", 14));
+    activityButton.appendChild(document.createTextNode(" Activity"));
+    activityButton.addEventListener("click", () => {
+      const details = section.querySelector(".activity-form details") ?? section.querySelector("details.activity-form");
+      if (details) {
+        details.open = true;
+        const control = details.querySelector("select, input");
+        if (control) control.focus();
+      }
+    });
+    actions.appendChild(activityButton);
+    section.appendChild(actions);
     if (payload.followers.length) {
       const followers = h("div", { class: "followers", "aria-label": "Followers" });
       followers.appendChild(h("span", { class: "muted" }, "Followers"));
@@ -1110,6 +1221,7 @@
       payload,
       "note",
       [
+        h("input", { type: "hidden", name: "message_type", value: "comment" }),
         h("textarea", {
           class: "input input-textarea",
           id: "chatter-body",

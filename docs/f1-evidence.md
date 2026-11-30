@@ -60,7 +60,7 @@ measurement is of the event under test.
   build-stamp check, all five app shells and their first screens, contacts
   search and kanban, creating a contact, creating and confirming a quotation,
   creating its invoice and posting that invoice with object buttons.
-  **21 checks passed, zero console or network errors** against the rebuilt
+  **22 checks passed, zero console or network errors** against the rebuilt
   containers.
 - `client/menus.mjs` (`make smoke-menus`) — clicks every top-bar menu button and
   every menu link in all five apps: **132 controls, zero failures**. It checks
@@ -71,11 +71,21 @@ measurement is of the event under test.
 - `client/controls.mjs` (`make smoke-controls`) — clicks every New, view
   toggle, Search, filter and group-by control on each app's primary list:
   **50 controls, zero failures**.
-- `tests/test_web.py::test_every_app_shell_renders` — production UI pass:
-  no "Available screens", "No screens yet", "Delivery phase" or "Build status"
-  copy; every app home renders a live KPI dashboard. The build stamp is hidden
-  when `KB_DEBUG=0`.
-- `make smoke-all` runs all three suites: **203 browser checks**. The runs also
+- `tests/test_web.py::test_form_shows_chatter_in_a_right_hand_rail` — record
+  forms render `.form-main` plus an `aside.chatter-side`; the browser smoke also
+  checks the rail sits on the right at 1280×720 and stacks on narrow screens.
+  The same smoke step asserts record fields are Odoo-style lines (no top/side
+  border, 1 px underline, zero radius).
+- `tests/test_web.py::test_every_app_opens_on_its_first_menu` — Odoo-style app
+  entry: `/apps/<key>` 302s to the app's first real menu action, the target
+  renders, and no "Available screens", "No screens yet", "Delivery phase" or
+  "Build status" copy remains. Client Dashboard/Overview actions are skipped
+  to avoid a redirect loop. The build stamp is hidden when `KB_DEBUG=0`.
+- `kberp clean-demo --yes` is now marker-based: it deletes only records written
+  by the demo seeders and leaves user-created records untouched. An early
+  blanket-cleanup version was removed after it deleted development records; the
+  standing rule is that user data is never deleted without explicit instruction.
+- `make smoke-all` runs all three suites: **204 browser checks**. The runs also
   found and fixed a real search bug: text search on views containing a many2one
   field used `ILIKE` on an integer id and returned a 500; it now resolves the
   term against the related model's display name.

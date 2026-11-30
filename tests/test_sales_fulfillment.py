@@ -168,7 +168,7 @@ def test_event_handlers_are_idempotent(app: Application, env):
 
 
 def test_queues_and_form_controls_are_available(admin: Client, env):
-    page = admin.get("/apps/sales").get_data(as_text=True)
+    page = admin.get("/apps/sales", follow_redirects=True).get_data(as_text=True)
     assert "To Invoice" in page
     assert "Orders to Upsell" in page
 

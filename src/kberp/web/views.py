@@ -203,7 +203,7 @@ def form_spec(env, model, arch: ET.Element, values: dict[str, Any]) -> dict[str,
         if node.get("name")
     ]
     groups = _render_groups(env, model, list(container.findall("group")), values)
-    pages = []
+    pages: list[dict[str, Any]] = []
     for notebook in container.findall("notebook"):
         for page in notebook.findall("page"):
             page_groups = _render_groups(env, model, page.findall("group"), values)
@@ -213,10 +213,69 @@ def form_spec(env, model, arch: ET.Element, values: dict[str, Any]) -> dict[str,
                 )
     if not groups and not pages:
         groups = _render_groups(env, model, [container], values)
+
+    # The status widget and the totals group are promoted out of the ordinary
+    # field grid so forms can render Odoo's pipeline and totals footer.
+    status: dict[str, Any] | None = None
+    totals: list[dict[str, Any]] | None = None
+    sections = list(groups) + [group for page in pages for group in page["groups"]]
+    for section in sections:
+        for field in list(section["fields"]):
+            if field["widget"] == "status" and field["type"] == "selection":
+                options = field["options"]
+                terminal = {"cancel", "done"}
+                stages = []
+                current_index = next(
+                    (
+                        index
+                        for index, option in enumerate(options)
+                        if option["value"] == field["value"]
+                    ),
+                    -1,
+                )
+                for index, option in enumerate(options):
+                    if option["value"] in terminal:
+                        continue
+                    if current_index < 0:
+                        state = "todo"
+                    elif index < current_index:
+                        state = "done"
+                    elif index == current_index:
+                        state = "current"
+                    else:
+                        state = "todo"
+                    stages.append({**option, "state": state})
+                status = {
+                    "name": field["name"],
+                    "value": field["value"],
+                    "options": options,
+                    "stages": stages,
+                    "terminal": next(
+                        (
+                            option["label"]
+                            for option in options
+                            if option["value"] == field["value"]
+                            and option["value"] in terminal
+                        ),
+                        None,
+                    ),
+                }
+                section["fields"].remove(field)
+        if section["title"].lower() == "totals" and section["fields"]:
+            totals = section["fields"]
+            section["fields"] = []
+    groups = [group for group in groups if group["fields"]]
+    pages = [
+        {"title": page["title"], "groups": [g for g in page["groups"] if g["fields"]]}
+        for page in pages
+    ]
+    pages = [page for page in pages if page["groups"]]
     return {
         "string": arch.get("string") or model._description,
         "buttons": buttons,
         "reports": reports,
+        "status": status,
+        "totals": totals or [],
         "groups": groups,
         "pages": pages,
     }

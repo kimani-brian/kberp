@@ -149,7 +149,7 @@ def test_payment_screens_and_buttons_are_available(admin: Client, env):
     form = admin.get(f"/apps/accounting/action/{action_id(env, 'accounting.action_invoice')}/{invoice_id}").get_data(as_text=True)
     assert "Register Payment" in form
     assert "Credit Note" in form
-    page = admin.get("/apps/accounting").get_data(as_text=True)
+    page = admin.get("/apps/accounting", follow_redirects=True).get_data(as_text=True)
     assert "Payment Terms" in page
     assert "Fiscal Positions" in page
 

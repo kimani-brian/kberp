@@ -88,6 +88,8 @@ def test_uat_01_launcher_opens_five_apps_and_menus_match(admin: Client, env: Env
 
     for key in APPS:
         response = admin.get(f"/apps/{key}")
+        if response.status_code == 302:
+            response = admin.get(response.headers["Location"])
         assert response.status_code == 200, key
 
     report = parity_report(env)

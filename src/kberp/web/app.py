@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import datetime as dt
 import json
 import logging
 import mimetypes
@@ -394,6 +393,17 @@ class Application:
             return f"/apps/{app_key}?menu={node['id']}"
         return None
 
+    def _first_menu_url(self, nodes: list[dict[str, Any]]) -> str | None:
+        """Depth-first first real action, matching how Odoo opens an app."""
+        for node in nodes:
+            url = node.get("url")
+            if url and "/action/" in url:
+                return url
+            child = self._first_menu_url(node.get("children") or [])
+            if child:
+                return child
+        return None
+
     def menu_url(self, app_key: str, node: dict[str, Any]) -> str | None:
         return self._menu_url(app_key, node)
 
@@ -577,6 +587,17 @@ class Application:
             if root and visible
             else []
         )
+        # Odoo opens an app on its first real menu, not on a landing page. A
+        # client "Dashboard" menu only points back here, so skip it and use the
+        # first window action in menu order. Users who cannot see the app root
+        # keep the shell page instead of being bounced into a 403.
+        first = (
+            self._first_menu_url(menus)
+            if visible and self._app_allowed(app_key, user)
+            else None
+        )
+        if first:
+            return redirect(first)
         return self._render(
             "app_home.html",
             self._context(
@@ -584,97 +605,15 @@ class Application:
                 title=f"{manifest.label} - KB ERP",
                 current_app={"key": app_key, "name": manifest.label},
                 menus=menus,
-                dashboard=self._app_dashboard(env, app_key) if visible else None,
-                dashboard_title=self._dashboard_title(app_key),
+                dashboard=None,
+                dashboard_title=None,
                 menu_id=menu_id,
                 breadcrumbs=[{"name": manifest.label, "url": None}],
             ),
         )
 
     def _dashboard_title(self, app_key: str) -> str:
-        return {
-            "contacts": "Directory at a glance",
-            "sales": "Sales at a glance",
-            "accounting": "Ledger at a glance",
-            "purchase": "Purchasing at a glance",
-            "inventory": "Stock at a glance",
-            "settings": "Administration at a glance",
-        }.get(app_key, "At a glance")
-
-    def _app_dashboard(self, env: Env, app_key: str) -> dict[str, Any] | None:
-        builders = {
-            "contacts": self._contacts_dashboard,
-            "sales": self._sales_dashboard,
-            "accounting": self._accounting_dashboard,
-            "purchase": self._purchase_dashboard,
-            "inventory": self._inventory_dashboard,
-            "settings": self._settings_dashboard,
-        }
-        build = builders.get(app_key)
-        return build(env) if build else None
-
-    def _contacts_dashboard(self, env: Env) -> dict[str, Any]:
-        partners = env["core.partner"]
-        return {
-            "kpis": [
-                {"label": "Contacts", "value": str(partners.search_count([]))},
-                {
-                    "label": "Companies",
-                    "value": str(partners.search_count([("is_company", "=", True)])),
-                },
-                {
-                    "label": "People",
-                    "value": str(partners.search_count([("is_company", "=", False)])),
-                },
-                {
-                    "label": "Bank accounts",
-                    "value": str(env["core.bank_account"].search_count([])),
-                },
-            ]
-        }
-
-    def _sales_dashboard(self, env: Env) -> dict[str, Any]:
-        orders = env["sales.order"]
-        confirmed = orders.read(orders.search([("state", "=", "sale")]))
-        total = sum(float(row.get("amount_total") or 0) for row in confirmed)
-        return {
-            "kpis": [
-                {"label": "Quotations", "value": str(orders.search_count([("state", "=", "draft")]))},
-                {"label": "Sales orders", "value": str(len(confirmed))},
-                {
-                    "label": "To invoice",
-                    "value": str(orders.search_count([("invoice_status", "=", "to invoice")])),
-                },
-                {"label": "Order value", "value": f"{total:,.2f}"},
-            ]
-        }
-
-    def _purchase_dashboard(self, env: Env) -> dict[str, Any]:
-        orders = env["purchase.order"]
-        return {
-            "kpis": [
-                {
-                    "label": "Open RFQs",
-                    "value": str(orders.search_count([("state", "in", ["draft", "sent"])])),
-                },
-                {
-                    "label": "Confirmed orders",
-                    "value": str(orders.search_count([("state", "=", "purchase")])),
-                },
-                {
-                    "label": "Awaiting receipt",
-                    "value": str(
-                        orders.search_count(
-                            [("state", "=", "purchase"), ("receipt_status", "!=", "full")]
-                        )
-                    ),
-                },
-                {
-                    "label": "Agreements",
-                    "value": str(env["purchase.agreement"].search_count([])),
-                },
-            ]
-        }
+        return "Administration at a glance" if app_key == "settings" else "At a glance"
 
     def _settings_dashboard(self, env: Env) -> dict[str, Any]:
         return {
@@ -683,62 +622,6 @@ class Application:
                 {"label": "Groups", "value": str(env["core.res_groups"].search_count([]))},
                 {"label": "Companies", "value": str(env["core.company"].search_count([]))},
                 {"label": "Apps", "value": str(len(self.registry.apps()))},
-            ]
-        }
-
-    def _accounting_dashboard(self, env: Env) -> dict[str, Any]:
-        from ..addons.accounting.services.posting import balances
-
-        totals = balances(env)
-        revenue = -totals.get("income", 0)
-        expenses = totals.get("expense", 0)
-        def money(value) -> str:
-            return f"{value:,.2f}"
-        kpis = [
-            {"label": "Revenue", "value": money(revenue)},
-            {"label": "Expenses", "value": money(expenses)},
-            {"label": "Profit", "value": money(revenue - expenses)},
-            {"label": "Cash and bank", "value": money(totals.get("bank", 0))},
-            {
-                "label": "Draft entries",
-                "value": str(env["accounting.move"].search_count([("state", "=", "draft")])),
-            },
-            {
-                "label": "Posted entries",
-                "value": str(env["accounting.move"].search_count([("state", "=", "posted")])),
-            },
-        ]
-        return {"kpis": kpis}
-
-    def _inventory_dashboard(self, env: Env) -> dict[str, Any]:
-        pickings = env["inventory.picking"]
-        to_receive = pickings.search_count(
-            [("picking_type", "=", "in"), ("state", "in", ["draft", "assigned"])]
-        )
-        to_deliver = pickings.search_count(
-            [("picking_type", "=", "out"), ("state", "in", ["draft", "assigned"])]
-        )
-        late = pickings.search_count(
-            [
-                ("scheduled_date", "<", dt.date.today()),
-                ("state", "in", ["draft", "assigned"]),
-            ]
-        )
-        value = 0.0
-        for quant in env["inventory.quant"].read(env["inventory.quant"].search([])):
-            product = quant.get("product_id") or {}
-            product_id = product.get("id") if isinstance(product, dict) else product
-            if not product_id:
-                continue
-            row = env["core.product_template"].read([int(product_id)])
-            if row:
-                value += float(quant["qty"]) * float(row[0].get("standard_price") or 0)
-        return {
-            "kpis": [
-                {"label": "To receive", "value": str(to_receive)},
-                {"label": "To deliver", "value": str(to_deliver)},
-                {"label": "Late transfers", "value": str(late)},
-                {"label": "Stock value", "value": f"{value:,.2f}"},
             ]
         }
 
@@ -1312,6 +1195,9 @@ class Application:
         env = self._env(request)
         action = self._resolve_action(env, action_id)
         body = (request.form.get("body") or "").strip()
+        message_type = request.form.get("message_type") or "note"
+        if message_type not in ("note", "comment"):
+            message_type = "note"
         token = self._require_state(request)["token"]
         if body:
             author = Env(self.db, registry=self.registry, uid=env.uid, su=True)
@@ -1321,7 +1207,7 @@ class Application:
                     "res_id": record_id,
                     "body": body,
                     "author_id": env.uid,
-                    "message_type": "comment",
+                    "message_type": message_type,
                 }
             )
             self.auth.add_flash(token, "Note added.")

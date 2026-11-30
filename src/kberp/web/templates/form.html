@@ -37,8 +37,14 @@
         </tbody>
       </table>
     </div>
-    {% if field.editable %}<button class="btn btn-sm add-line-btn" type="button">Add line</button>{% endif %}
-    <p class="muted line-hint">Quantities and prices recalculate the totals when you save.</p>
+    {% if field.editable %}
+    <div class="line-toolbar" role="group" aria-label="Add a line">
+      <button class="line-link add-line-btn" type="button" data-line-kind="product">Add a product</button>
+      <button class="line-link add-line-btn" type="button" data-line-kind="section">Add a section</button>
+      <button class="line-link add-line-btn" type="button" data-line-kind="note">Add a note</button>
+      <a class="line-link" href="/apps/{{ app_key }}/action/1">Catalog</a>
+    </div>
+    {% endif %}
   </div>
 {%- endmacro %}
 
@@ -165,6 +171,32 @@
 {% set base_url = "/apps/" ~ app_key ~ "/action/" ~ action.id %}
 {% set suffix = "?menu=" ~ menu_id if menu_id else "" %}
 
+{% from "_icons.html" import icon %}
+<div class="form-toolbar" role="toolbar" aria-label="Record actions">
+  <div class="form-toolbar-group">
+    <button class="tool-btn" type="submit" form="record-form" title="Save"
+            {% if not can_write %}disabled{% endif %}>{{ icon("check", 15) }} Save</button>
+    <a class="tool-btn" href="{{ base_url }}{{ suffix }}">{{ icon("close", 15) }} Discard</a>
+  </div>
+  {% if record_id %}
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <div class="form-toolbar-group">
+      {% for button in spec.buttons %}
+        {% if button.visible %}
+          <button class="tool-btn {{ 'tool-btn-primary' if button.name == 'action_confirm' else '' }}"
+                  type="submit" form="record-form"
+                  formaction="{{ base_url }}/{{ record_id }}/button/{{ button.name }}">{{ button.label }}</button>
+        {% endif %}
+      {% endfor %}
+      {% for report in spec.reports %}
+        <a class="tool-btn" target="_blank" rel="noopener"
+           href="{{ base_url }}/{{ record_id }}/report/{{ report.name }}">
+          {{ icon("eye" if report.name == "quotation" else "print", 15) }} {{ report.label }}</a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</div>
+
 <nav class="breadcrumbs" aria-label="Breadcrumb">
   {% for crumb in breadcrumbs %}
     {% if crumb.url %}<a href="{{ crumb.url }}">{{ crumb.name }}</a>
@@ -173,7 +205,8 @@
   {% endfor %}
 </nav>
 
-<header class="page-head">
+<header class="page-head record-title">
+  <button class="favourite-btn" type="button" aria-label="Mark as favourite" aria-pressed="false">{{ icon("star", 18) }}</button>
   <div>
     <h1>
       {% if record_id %}{{ record.name or ("Record " ~ record_id) }}{% else %}New {{ spec.string | lower }}{% endif %}
@@ -181,6 +214,17 @@
     {% if record_id %}<p class="muted">#{{ record_id }}</p>{% endif %}
   </div>
 </header>
+
+{% if spec.status %}
+<div class="form-status-row">
+  <div class="status-flow" role="status" aria-label="Status">
+    {% for stage in spec.status.stages %}
+      <span class="status-step is-{{ stage.state }}">{{ stage.label }}</span>
+    {% endfor %}
+    {% if spec.status.terminal %}<span class="status-step is-current">{{ spec.status.terminal }}</span>{% endif %}
+  </div>
+</div>
+{% endif %}
 
 {% if record_id and smart_buttons %}
 <div class="smart-buttons" role="list">
@@ -193,31 +237,12 @@
 </div>
 {% endif %}
 
-<form method="post" class="record-form"
+<div class="form-layout{% if not record_id %} is-single{% endif %}">
+  <div class="form-main">
+<form method="post" class="record-form" id="record-form"
       action="{{ base_url }}{{ '/' ~ record_id if record_id else '/new' }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% if menu_id %}<input type="hidden" name="menu" value="{{ menu_id }}">{% endif %}
-
-  {% if spec.reports and record_id %}
-    <div class="form-header-actions" role="group" aria-label="Reports">
-      {% for report in spec.reports %}
-        <a class="btn" target="_blank" rel="noopener"
-           href="{{ base_url }}/{{ record_id }}/report/{{ report.name }}">{{ report.label }}</a>
-      {% endfor %}
-    </div>
-  {% endif %}
-
-  {% if spec.buttons and record_id %}
-    <div class="form-header-actions" role="group" aria-label="Actions">
-      {% for button in spec.buttons %}
-        {% if button.visible %}
-          <button class="btn {{ 'btn-primary' if button.name == 'action_confirm' else '' }}"
-                  type="submit"
-                  formaction="{{ base_url }}/{{ record_id }}/button/{{ button.name }}">{{ button.label }}</button>
-        {% endif %}
-      {% endfor %}
-    </div>
-  {% endif %}
 
   {{ render_groups(spec.groups) }}
 
@@ -238,13 +263,23 @@
     </div>
   {% endif %}
 
-  <div class="form-actions">
-    {% if can_write %}<button class="btn btn-primary" type="submit">Save</button>{% endif %}
-    <a class="btn" href="{{ base_url }}{{ suffix }}">Discard</a>
+  {% if spec.totals %}
+  <div class="form-totals">
+    {% for total in spec.totals %}
+      {% set label = total.label | replace("Untaxed", "Untaxed Amount") | replace("Taxes", "Tax") %}
+      <div class="form-total-row">
+        <span>{{ label }}</span>
+        <strong>{{ record[total.name] | fmt(total.type, total.options) }}</strong>
+      </div>
+    {% endfor %}
   </div>
+  {% endif %}
+
 </form>
+  </div>
 
 {% if record_id %}
+  <aside class="chatter-side" aria-label="Chatter">
 <section class="panel chatter">
   <div class="chatter-head-row">
     <h2 class="section-title">Chatter</h2>
@@ -253,6 +288,11 @@
       {% if menu_id %}<input type="hidden" name="menu" value="{{ menu_id }}">{% endif %}
       <button class="btn btn-sm" type="submit">Follow</button>
     </form>
+  </div>
+  <div class="chatter-actions" role="group" aria-label="Chatter actions">
+    <button class="btn btn-sm" type="button" data-chatter-focus="message" data-message-type="comment">{{ icon("mail", 14) }} Send message</button>
+    <button class="btn btn-sm" type="button" data-chatter-focus="message" data-message-type="note">{{ icon("note", 14) }} Log note</button>
+    <button class="btn btn-sm" type="button" data-chatter-focus="activity">{{ icon("clock", 14) }} Activity</button>
   </div>
 
   {% if followers %}
@@ -329,6 +369,7 @@
   <h3 class="subsection-title">Messages</h3>
   <form class="note-form" method="post" action="{{ base_url }}/{{ record_id }}/note">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="message_type" id="chatter-message-type" value="comment">
     {% if menu_id %}<input type="hidden" name="menu" value="{{ menu_id }}">{% endif %}
     <label class="visually-hidden" for="chatter-body">Add a note</label>
     <textarea class="input input-textarea" id="chatter-body" name="body" rows="3"
@@ -360,5 +401,7 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <button class="btn btn-danger" type="submit">Delete</button>
 </form>
+  </aside>
 {% endif %}
+</div>
 {% endblock %}

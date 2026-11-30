@@ -69,12 +69,23 @@ for (const app of ['contacts', 'sales', 'accounting', 'purchase', 'inventory']) 
       }, link.href);
       if (!found) continue;
       await sleep(150);
-      await page.evaluate((href) => {
+      const isAction = link.href.includes('/action/');
+      const clickLink = page.evaluate((href) => {
         const a = [...document.querySelectorAll('header.topbar .menubar a[href]')].find((e) => e.getAttribute('href') === href);
         a.click();
       }, link.href);
-      await page.waitForFunction((h) => location.pathname + location.search === h, {}, link.href);
-      await sleep(350);
+      if (isAction) {
+        await clickLink;
+        await sleep(450);
+      } else {
+        await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), clickLink]);
+      }
+      const finalUrl = await page.evaluate(() => location.pathname + location.search);
+      if (link.href.includes('/action/')) {
+        if (finalUrl !== link.href) throw new Error(`${link.text}: expected ${link.href}, got ${finalUrl}`);
+      } else if (!finalUrl.includes('/action/')) {
+        throw new Error(`${link.text}: app-home link did not open a menu (${finalUrl})`);
+      }
       const state = await page.evaluate(() => ({
         main: document.querySelector('#main-content')?.innerText.trim() || '',
         h1: document.querySelector('#main-content h1')?.textContent.trim() || '',
