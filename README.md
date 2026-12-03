@@ -74,7 +74,7 @@ make worker         # outbox + scheduled jobs
 make check          # lint, types, client build, parity, tests
 make bench          # p95 list query on 10,000 partners
 make backup-drill   # dump, restore, compare 118 tables, measure RPO/RTO
-make smoke          # drive the running UI with Chrome (22 checks)
+make smoke          # drive the running UI with Chrome (24 checks)
 make smoke-all      # smoke + every top-bar menu + every page control
 ```
 
@@ -96,6 +96,11 @@ they copy the source at image build time:
 make deploy         # rebuild web/worker and print the running build id
 make build-id       # hash of the current source; must match the top-right stamp
 ```
+
+When a change adds model fields, also run `kberp init` once against an existing
+database before the updated web and worker use it. The installer adds missing
+columns without dropping existing data; rebuilding the containers alone does
+not synchronize the database schema.
 
 If the stamp in the top bar differs from `make build-id`, the browser is talking
 to a stale container. Rebuild with `make deploy` and hard-refresh the page.

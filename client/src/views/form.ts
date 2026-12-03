@@ -3,7 +3,14 @@ import { displayValue, rawValue } from "../core/format";
 import { rpc, RpcError } from "../core/rpc";
 import { navigate } from "../core/router";
 import { toast } from "../core/toast";
-import type { FormField, FormGroup, FormPayload, RecordValues } from "../types";
+import type {
+  FormButton,
+  FormField,
+  FormGroup,
+  FormPayload,
+  FormReport,
+  RecordValues,
+} from "../types";
 import { breadcrumbs, readOnlyNote } from "./shared";
 
 type SaveHandler = (payload: FormPayload, url: string) => void;
@@ -21,6 +28,7 @@ const ICON_PATHS: Record<string, string> = {
   note: "M4 20h4l11-11-4-4L4 16zM14 6l4 4",
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
   star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z",
+  settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1",
 };
 
 function icon(name: string, size = 15): SVGElement {
@@ -38,6 +46,51 @@ function icon(name: string, size = 15): SVGElement {
   path.setAttribute("d", ICON_PATHS[name] ?? "");
   svg.appendChild(path);
   return svg;
+}
+
+function lineCell(row: HTMLElement, name: string): HTMLElement | null {
+  return Array.from(row.querySelectorAll<HTMLElement>("[name]")).find(
+    (field) => (field.getAttribute("name") || "").endsWith(`[${name}]`),
+  ) ?? null;
+}
+
+function lineAmount(row: HTMLElement): number {
+  const qty = Number((lineCell(row, "qty") as HTMLInputElement | null)?.value || 0);
+  const price = Number((lineCell(row, "price_unit") as HTMLInputElement | null)?.value || 0);
+  const discount = Number((lineCell(row, "discount") as HTMLInputElement | null)?.value || 0);
+  return qty * price * (1 - discount / 100);
+}
+
+function recalcLine(row: HTMLElement): void {
+  const amount = lineAmount(row).toFixed(2);
+  const subtotal = lineCell(row, "subtotal");
+  if (!subtotal) return;
+  if ("value" in subtotal) subtotal.value = amount;
+  else subtotal.textContent = amount;
+}
+
+function recalcTotals(form: HTMLFormElement): void {
+  let untaxed = 0;
+  let tax = 0;
+  form.querySelectorAll<HTMLElement>(".line-editor tbody tr").forEach((row) => {
+    const subtotal = lineAmount(row);
+    untaxed += subtotal;
+    const select = row.querySelector<HTMLSelectElement>(".tax-select");
+    if (select) {
+      const rate = Array.from(select.options)
+        .filter((option) => option.selected)
+        .reduce((sum, option) => sum + Number(option.dataset.rate || 0), 0);
+      tax += subtotal * rate / 100;
+    }
+  });
+  form.querySelectorAll<HTMLElement>(".form-total-row").forEach((row) => {
+    const label = row.querySelector("span")?.textContent.trim();
+    const value = row.querySelector("strong");
+    if (!value) return;
+    if (label === "Untaxed Amount") value.textContent = untaxed.toFixed(2);
+    else if (label === "Tax" || (label ?? "").startsWith("VAT")) value.textContent = tax.toFixed(2);
+    else if (label === "Total") value.textContent = (untaxed + tax).toFixed(2);
+  });
 }
 
 export function renderForm(payload: FormPayload, onSaved: SaveHandler): DocumentFragment {
@@ -58,34 +111,6 @@ export function renderForm(payload: FormPayload, onSaved: SaveHandler): Document
       favourite.getAttribute("aria-pressed") === "true" ? "false" : "true",
     );
   });
-  fragment.appendChild(
-    h(
-      "header",
-      { class: "page-head record-title" },
-      favourite,
-      h(
-        "div",
-        {},
-        h("h1", { text: payload.title_text }),
-        payload.record_id
-          ? h("p", { class: "muted" }, `#${payload.record_id}`)
-          : h("p", { class: "muted" }, "New record"),
-      ),
-    ),
-  );
-
-  if (payload.spec.status) {
-    const status = payload.spec.status;
-    const flow = h("div", { class: "status-flow", role: "status", "aria-label": "Status" });
-    for (const stage of status.stages) {
-      flow.appendChild(h("span", { class: `status-step is-${stage.state}` }, stage.label));
-    }
-    if (status.terminal) {
-      flow.appendChild(h("span", { class: "status-step is-current" }, status.terminal));
-    }
-    fragment.appendChild(h("div", { class: "form-status-row" }, flow));
-  }
-
   const layout = h("div", {
     class: `form-layout${payload.record_id === null ? " is-single" : ""}`,
   });
@@ -93,10 +118,6 @@ export function renderForm(payload: FormPayload, onSaved: SaveHandler): Document
 
   const note = readOnlyNote(payload.can_create, payload.can_write);
   if (note) mainColumn.appendChild(note);
-
-  if (payload.record_id !== null && payload.smart_buttons.length) {
-    mainColumn.appendChild(smartButtons(payload));
-  }
 
   const canSave = payload.record_id === null ? payload.can_create : payload.can_write;
   const form = h("form", {
@@ -115,75 +136,206 @@ export function renderForm(payload: FormPayload, onSaved: SaveHandler): Document
     );
   }
 
+  const runButton = (button: FormButton, control: HTMLButtonElement): void => {
+    control.addEventListener("click", () => {
+      void (async () => {
+        try {
+          control.disabled = true;
+          if (payload.record_id === null) {
+            // Odoo saves a new document before running the header button.
+            const saved = await rpc<FormPayload>("view.save", {
+              app: payload.app_key,
+              action_id: payload.action.id,
+              id: null,
+              values: collect(form),
+              menu: payload.menu_id,
+              object_action: button.name,
+            });
+            if (saved.ok === false) {
+              toast(saved.message ?? "The action could not be completed.", "danger");
+              onSaved(saved, `${saved.record_url}${suffix}`);
+              return;
+            }
+            toast(saved.message ?? "Action completed.", "success");
+            if (saved.url) {
+              navigate(saved.url);
+              return;
+            }
+            onSaved(saved, `${saved.record_url}${suffix}`);
+            return;
+          }
+          const result = await rpc<FormPayload>("object.action", {
+            app: payload.app_key,
+            action_id: payload.action.id,
+            id: payload.record_id,
+            menu: payload.menu_id,
+            name: button.name,
+          });
+          toast(result.message ?? "Action completed.", "success");
+          if (result.url) {
+            navigate(result.url);
+            return;
+          }
+          onSaved(result, `${result.record_url}${suffix}`);
+        } catch (error) {
+          toast(
+            error instanceof RpcError ? error.message : "The action could not be completed.",
+            "danger",
+          );
+          control.disabled = false;
+        }
+      })();
+    });
+  };
+
+  const runReport = (report: FormReport, control: HTMLButtonElement): void => {
+    control.addEventListener("click", () => {
+      void (async () => {
+        if (payload.record_id !== null) return;
+        try {
+          control.disabled = true;
+          const saved = await rpc<FormPayload>("view.save", {
+            app: payload.app_key,
+            action_id: payload.action.id,
+            id: null,
+            values: collect(form),
+            menu: payload.menu_id,
+            print_report: report.name,
+          });
+          toast(saved.message ?? "Record created.", "success");
+          if (saved.url) {
+            navigate(saved.url);
+            return;
+          }
+          onSaved(saved, `${saved.record_url}${suffix}`);
+        } catch (error) {
+          toast(
+            error instanceof RpcError ? error.message : "The report could not be printed.",
+            "danger",
+          );
+          control.disabled = false;
+        }
+      })();
+    });
+  };
+
   const toolbar = h("div", {
     class: "form-toolbar",
     role: "toolbar",
     "aria-label": "Record actions",
   });
-  const primaryGroup = h("div", { class: "form-toolbar-group" });
+  const toolbarMain = h("div", { class: "form-toolbar-main" });
   const saveButton = h("button", {
-    class: "tool-btn",
+    class: "tool-btn tool-btn-icon",
     type: "submit",
     form: "record-form",
+    "aria-label": "Save",
+    title: "Save",
     disabled: !canSave,
   });
-  saveButton.appendChild(icon("check"));
-  saveButton.appendChild(document.createTextNode(" Save"));
-  primaryGroup.appendChild(saveButton);
-  const discard = h("a", { class: "tool-btn", href: `${payload.base_url}${suffix}` });
+  saveButton.appendChild(icon("check", 15));
+  const discard = h("a", {
+    class: "tool-btn tool-btn-icon",
+    href: `${payload.base_url}${suffix}`,
+    "aria-label": "Discard",
+    title: "Discard",
+  });
   discard.appendChild(icon("close"));
-  discard.appendChild(document.createTextNode(" Discard"));
-  primaryGroup.appendChild(discard);
-  toolbar.appendChild(primaryGroup);
-
-  if (payload.record_id !== null) {
-    toolbar.appendChild(h("span", { class: "toolbar-divider", "aria-hidden": "true" }));
-    const actions = h("div", { class: "form-toolbar-group" });
-    for (const report of payload.spec.reports) {
-      const link = h("a", {
-        class: "tool-btn",
-        href: `${payload.record_url}/report/${report.name}`,
-        target: "_blank",
-        rel: "noopener",
-      });
-      link.appendChild(icon(report.name === "quotation" ? "eye" : "print"));
-      link.appendChild(document.createTextNode(` ${report.label}`));
-      actions.appendChild(link);
+  const titleActions = h("div", {
+    class: "record-title-actions",
+    role: "group",
+    "aria-label": "Record editing actions",
+  }, saveButton, discard);
+  const menuButtons = payload.spec.buttons.filter(
+    (button) => button.visible !== false && button.group === "menu",
+  );
+  if (payload.record_id !== null && (payload.can_unlink || menuButtons.length)) {
+    const menu = h("details", { class: "toolbar-menu" });
+    const gear = h("summary", {
+      class: "tool-btn",
+      "aria-label": "More actions",
+      title: "More actions",
+    });
+    gear.appendChild(icon("settings", 15));
+    const panel = h("div", { class: "menu-panel menu-right toolbar-menu-panel" });
+    for (const button of menuButtons) {
+      const control = h("button", { class: "menu-item", type: "button" }, button.label);
+      runButton(button, control);
+      panel.appendChild(control);
     }
-    for (const button of payload.spec.buttons) {
-      if (button.visible === false) continue;
+    if (payload.can_unlink) panel.appendChild(deleteForm(payload));
+    menu.appendChild(gear);
+    menu.appendChild(panel);
+    titleActions.appendChild(menu);
+  }
+
+  const actionButtons = payload.spec.buttons.filter(
+    (button) => button.visible !== false && button.group !== "menu",
+  );
+  if (actionButtons.length || payload.spec.reports.length) {
+    const actions = h("div", { class: "form-toolbar-group" });
+    const placed = new Set(actionButtons.map((button) => button.name));
+    const addReport = (report: FormReport): void => {
+      if (payload.record_id !== null) {
+        const link = h("a", {
+          class: "tool-btn",
+          href: `${payload.record_url}/report/${report.name}`,
+          target: "_blank",
+          rel: "noopener",
+        });
+        link.appendChild(icon(report.name === "quotation" ? "eye" : "print"));
+        link.appendChild(document.createTextNode(` ${report.label}`));
+        actions.appendChild(link);
+        return;
+      }
+      const control = h("button", { class: "tool-btn", type: "button" });
+      control.appendChild(icon(report.name === "quotation" ? "eye" : "print"));
+      control.appendChild(document.createTextNode(` ${report.label}`));
+      runReport(report, control);
+      actions.appendChild(control);
+    };
+    for (const button of actionButtons) {
       const control = h("button", {
-        class: `tool-btn${button.name === "action_confirm" ? " tool-btn-primary" : ""}`,
+        class: `tool-btn${button.class?.includes("btn-primary") ? " tool-btn-primary" : ""}`,
         type: "button",
       });
       control.appendChild(document.createTextNode(button.label));
-      control.addEventListener("click", () => {
-        void (async () => {
-          try {
-            control.disabled = true;
-            const result = await rpc<FormPayload>("object.action", {
-              app: payload.app_key,
-              action_id: payload.action.id,
-              id: payload.record_id,
-              menu: payload.menu_id,
-              name: button.name,
-            });
-            toast(result.message ?? "Action completed.", "success");
-            onSaved(result, `${result.record_url}${suffix}`);
-          } catch (error) {
-            toast(
-              error instanceof RpcError ? error.message : "The action could not be completed.",
-              "danger",
-            );
-            control.disabled = false;
-          }
-        })();
-      });
+      runButton(button, control);
       actions.appendChild(control);
+      for (const report of payload.spec.reports) {
+        if (report.after === button.name) addReport(report);
+      }
     }
-    toolbar.appendChild(actions);
+    for (const report of payload.spec.reports) {
+      if (!report.after || !placed.has(report.after)) addReport(report);
+    }
+    toolbarMain.appendChild(actions);
   }
-  fragment.insertBefore(toolbar, fragment.firstChild);
+  toolbar.appendChild(toolbarMain);
+  if (payload.spec.status) {
+    const status = payload.spec.status;
+    const flow = h("div", { class: "status-flow", role: "status", "aria-label": "Status" });
+    for (const stage of status.stages) {
+      flow.appendChild(h("span", { class: `status-step is-${stage.state}` }, stage.label));
+    }
+    if (status.terminal) {
+      flow.appendChild(h("span", { class: "status-step is-current" }, status.terminal));
+    }
+    toolbar.appendChild(h("div", { class: "form-toolbar-side" }, flow));
+  }
+  fragment.appendChild(
+    h(
+      "header",
+      { class: "page-head record-title" },
+      h("h1", { text: payload.title_text }),
+      favourite,
+      titleActions,
+    ),
+  );
+  fragment.appendChild(toolbar);
+  if (payload.record_id !== null && payload.smart_buttons.length) {
+    fragment.appendChild(smartButtons(payload));
+  }
 
   for (const group of payload.spec.groups) {
     form.appendChild(groupSection(group, payload.record));
@@ -213,7 +365,8 @@ export function renderForm(payload: FormPayload, onSaved: SaveHandler): Document
     event.preventDefault();
     if (!canSave || saveButton.disabled) return;
     saveButton.disabled = true;
-    saveButton.textContent = "Saving\u2026";
+    saveButton.setAttribute("aria-label", "Saving");
+    saveButton.title = "Saving";
     try {
       const saved = await rpc<FormPayload>("view.save", {
         app: payload.app_key,
@@ -231,7 +384,8 @@ export function renderForm(payload: FormPayload, onSaved: SaveHandler): Document
       toast(message, "danger");
       focusFirstInvalid(form);
       saveButton.disabled = false;
-      saveButton.textContent = "Save";
+      saveButton.setAttribute("aria-label", "Save");
+      saveButton.title = "Save";
     }
   });
   const scanButton = form.querySelector<HTMLElement>("[data-barcode-scan]");
@@ -263,15 +417,29 @@ export function renderForm(payload: FormPayload, onSaved: SaveHandler): Document
     });
   }
 
+  form.addEventListener("change", (event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.matches(".tax-option input")) {
+      recalcTotals(form);
+      return;
+    }
+    const name = (target as HTMLInputElement).name;
+    if (!name || !name.startsWith("order_line[")) return;
+    const row = target.closest("tr") as HTMLElement | null;
+    if (!row || !row.closest(".line-editor")) return;
+    if (/\[(qty|price_unit|discount)\]$/.test(name)) {
+      recalcLine(row);
+      recalcTotals(form);
+    }
+  });
+
   mainColumn.appendChild(form);
   layout.appendChild(mainColumn);
 
   if (payload.record_id !== null) {
     const side = h("aside", { class: "chatter-side", "aria-label": "Chatter" });
     side.appendChild(chatter(payload));
-    if (payload.can_unlink) {
-      side.appendChild(deleteForm(payload));
-    }
     layout.appendChild(side);
   }
   fragment.appendChild(layout);
@@ -283,11 +451,12 @@ function widget(field: FormField, value: unknown): HTMLElement {
     return h(
       "span",
       { class: "readonly-value" },
-      displayValue(
-        value,
-        field.type,
-        field.options.map((option) => [String(option.value), option.label]),
-      ),
+      field.display ||
+        displayValue(
+          value,
+          field.type,
+          field.options.map((option) => [String(option.value), option.label]),
+        ),
     );
   }
 
@@ -404,9 +573,28 @@ function widget(field: FormField, value: unknown): HTMLElement {
       }
       return select;
     }
+    case "datetime":
+      return h("input", {
+        class: "input",
+        type: "datetime-local",
+        name: field.name,
+        id: `f-${field.name}`,
+        required,
+        value: String(rawValue(value)),
+      });
+    case "date":
+      return h("input", {
+        class: "input",
+        type: "date",
+        name: field.name,
+        id: `f-${field.name}`,
+        required,
+        value: String(rawValue(value)),
+      });
     case "text":
       return h("textarea", {
-        class: "input input-textarea",
+        class: "input input-textarea terms-input",
+        placeholder: field.name === "note" || field.name === "terms" ? "Define your terms and conditions..." : "",
         name: field.name,
         id: `f-${field.name}`,
         rows: Number(field.rows) || 3,
@@ -423,15 +611,6 @@ function widget(field: FormField, value: unknown): HTMLElement {
         name: field.name,
         id: `f-${field.name}`,
         value: rawValue(value),
-        required,
-      });
-    case "date":
-      return h("input", {
-        class: "input",
-        type: "date",
-        name: field.name,
-        id: `f-${field.name}`,
-        value: rawValue(value).slice(0, 10),
         required,
       });
     default:
@@ -468,7 +647,10 @@ function linesWidget(field: FormField): HTMLElement {
     body.appendChild(lineRow(field, line, String(line.id)));
   }
   let nextLine = 0;
-  body.appendChild(lineRow(field, {}, `new-${nextLine}`));
+  for (let index = 0; index < 3; index += 1) {
+    body.appendChild(lineRow(field, {}, `new-${index}`));
+  }
+  nextLine = 2;
   table.appendChild(body);
   wrap.appendChild(h("div", { class: "table-wrap" }, table));
 
@@ -533,7 +715,72 @@ function lineRow(
 
 function lineInput(sub: FormField, value: unknown, name: string): HTMLElement {
   if (sub.readonly) {
-    return h("span", { class: "readonly-value" }, rawValue(value));
+    return h("span", { class: "readonly-value", name }, rawValue(value));
+  }
+  if (sub.widget === "tax") {
+    const picker = h("div", { class: "tax-picker" });
+    const selected = new Set(
+      Array.isArray(value) ? value.map((item) => String(rawValue(item))) : [],
+    );
+    const valueLabel = h("span", { class: "tax-value" });
+    const refreshLabel = (): void => {
+      const count = selected.size;
+      valueLabel.textContent = count ? `${count} tax${count === 1 ? "" : "es"}` : "Taxes";
+    };
+    refreshLabel();
+    const trigger = h("button", {
+      class: "tax-trigger",
+      type: "button",
+      "aria-expanded": "false",
+    });
+    trigger.appendChild(valueLabel);
+    trigger.appendChild(icon("chevron-right", 14));
+    const menu = h("div", { class: "tax-menu" });
+    menu.hidden = true;
+    const hidden = h("select", { class: "visually-hidden tax-select", name, multiple: true });
+    for (const option of sub.options) {
+      const key = String(option.value);
+      hidden.appendChild(
+        h(
+          "option",
+          { value: key, selected: selected.has(key), "data-rate": String(option.rate ?? 0) },
+          option.label,
+        ),
+      );
+      const row = h("label", { class: "tax-option" });
+      const box = h("input", { type: "checkbox", checked: selected.has(key) });
+      box.addEventListener("change", () => {
+        if (box.checked) selected.add(key);
+        else selected.delete(key);
+        const target = [...hidden.options].find((item) => item.value === key);
+        if (target) target.selected = box.checked;
+        refreshLabel();
+      });
+      row.appendChild(box);
+      row.appendChild(h("span", {}, option.label));
+      menu.appendChild(row);
+    }
+    trigger.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (menu.hidden) {
+        const rect = trigger.getBoundingClientRect();
+        menu.style.left = `${rect.left}px`;
+        menu.style.top = `${rect.bottom + 4}px`;
+        menu.style.width = `${Math.max(rect.width, 170)}px`;
+      }
+      menu.hidden = !menu.hidden;
+      trigger.setAttribute("aria-expanded", String(!menu.hidden));
+    });
+    document.addEventListener("click", (event) => {
+      if (!picker.contains(event.target as Node)) {
+        menu.hidden = true;
+        trigger.setAttribute("aria-expanded", "false");
+      }
+    });
+    picker.appendChild(trigger);
+    picker.appendChild(menu);
+    picker.appendChild(hidden);
+    return picker;
   }
   if (sub.type === "many2many") {
     const select = h("select", {
@@ -591,16 +838,16 @@ function groupSection(group: FormGroup, record: RecordValues): HTMLElement {
   const grid = h("div", { class: "form-grid" });
   for (const field of group.fields) {
     const value = record[field.name] ?? field.value;
+    if (field.type === "one2many") {
+      grid.appendChild(h("div", { class: "field line-field field-wide" }, widget(field, value)));
+      continue;
+    }
     const wrapper = h("div", {
-      class: `field${
-        field.type === "text" || field.type === "one2many" || field.widget === "status"
-          ? " field-wide"
-          : ""
-      }`,
+      class: `field${field.type === "text" || field.widget === "status" ? " field-wide" : ""}`,
     });
     if (field.widget === "radio") {
       wrapper.appendChild(h("span", { class: "field-label" }, field.label));
-    } else if (field.type !== "boolean" && field.widget !== "status") {
+    } else if (field.type !== "boolean" && field.widget !== "status" && field.name !== "terms") {
       wrapper.appendChild(
         h(
           "label",
@@ -647,10 +894,13 @@ function formTabs(payload: FormPayload): HTMLElement {
 function smartButtons(payload: FormPayload): HTMLElement {
   const row = h("div", { class: "smart-buttons", role: "list" });
   for (const button of payload.smart_buttons) {
+    const className = `smart-button tone-${button.tone ?? "muted"}`;
     row.appendChild(
       h(
-        "div",
-        { class: "smart-button", role: "listitem" },
+        button.url ? "a" : "div",
+        button.url
+          ? { class: className, role: "listitem", href: button.url }
+          : { class: className, role: "listitem" },
         h("strong", {}, String(button.count)),
         h("span", {}, button.label),
       ),
@@ -719,20 +969,13 @@ function focusFirstInvalid(form: HTMLFormElement): void {
   if (first && !first.value) first.focus();
 }
 
-function chatter(payload: FormPayload): HTMLElement {
-  const section = h("section", { class: "panel chatter" });
-  const heading = h("div", { class: "chatter-head-row" });
-  heading.appendChild(h("h2", { class: "section-title" }, "Chatter"));
-  heading.appendChild(
-    postForm(payload, "follow", [], h("button", { class: "btn btn-sm", type: "submit" }, "Follow")),
-  );
-  section.appendChild(heading);
-
-  const actions = h("div", { class: "chatter-actions", role: "group", "aria-label": "Chatter actions" });
+function chatterToolbar(payload: FormPayload): HTMLElement {
+  const group = h("div", { class: "form-toolbar-group chatter-toolbar" });
   const focusComposer = (kind: "message" | "note"): void => {
-    const type = noteForm.querySelector<HTMLInputElement>("input[name='message_type']");
+    const noteForm = document.querySelector<HTMLFormElement>(".note-form");
+    const type = noteForm?.querySelector<HTMLInputElement>("input[name='message_type']");
     if (type) type.value = kind;
-    const body = noteForm.querySelector<HTMLTextAreaElement>("#chatter-body");
+    const body = noteForm?.querySelector<HTMLTextAreaElement>("#chatter-body");
     if (body) {
       body.placeholder = kind === "note" ? "Log an internal note\u2026" : "Write a message\u2026";
       body.focus();
@@ -742,45 +985,37 @@ function chatter(payload: FormPayload): HTMLElement {
     ["Send message", "mail", "message"],
     ["Log note", "note", "note"],
   ] as const) {
-    const button = h("button", { class: "btn btn-sm", type: "button" });
+    const button = h("button", { class: "tool-btn", type: "button" });
     button.appendChild(icon(glyph, 14));
     button.appendChild(document.createTextNode(` ${label}`));
     button.addEventListener("click", () => focusComposer(kind));
-    actions.appendChild(button);
+    group.appendChild(button);
   }
-  const activityButton = h("button", { class: "btn btn-sm", type: "button" });
-  activityButton.appendChild(icon("clock", 14));
-  activityButton.appendChild(document.createTextNode(" Activity"));
-  activityButton.addEventListener("click", () => {
-    const details = section.querySelector<HTMLDetailsElement>(".activity-form details")
-      ?? section.querySelector<HTMLDetailsElement>("details.activity-form");
+  const activity = h("button", { class: "tool-btn", type: "button" });
+  activity.appendChild(icon("clock", 14));
+  activity.appendChild(document.createTextNode(" Activity"));
+  activity.addEventListener("click", () => {
+    const details = document.querySelector<HTMLDetailsElement>(".activity-form, details.activity-form");
     if (details) {
       details.open = true;
-      const control = details.querySelector<HTMLElement>("select, input");
-      if (control) control.focus();
+      details.querySelector<HTMLElement>("select, input")?.focus();
     }
   });
-  actions.appendChild(activityButton);
-  section.appendChild(actions);
+  group.appendChild(activity);
+  return group;
+}
 
-  if (payload.followers.length) {
-    const followers = h("div", { class: "followers", "aria-label": "Followers" });
-    followers.appendChild(h("span", { class: "muted" }, "Followers"));
-    for (const follower of payload.followers) {
-      const name = follower.partner_id?.name ?? "Unknown";
-      followers.appendChild(
-        h(
-          "span",
-          { class: "follower-chip" },
-          h("span", { class: "follower-avatar", "aria-hidden": "true" }, name.slice(0, 1).toUpperCase()),
-          name,
-        ),
-      );
-    }
-    section.appendChild(followers);
-  }
-
-  section.appendChild(activityBlock(payload));
+function chatter(payload: FormPayload): HTMLElement {
+  const section = h("section", { class: "panel chatter" });
+  const heading = h("div", { class: "chatter-head-row" });
+  heading.appendChild(h("h2", { class: "section-title" }, "Chatter"));
+  const headingActions = h("div", { class: "chatter-head-actions" });
+  headingActions.appendChild(chatterToolbar(payload));
+  headingActions.appendChild(
+    postForm(payload, "follow", [], h("button", { class: "btn btn-sm", type: "submit" }, "Follow")),
+  );
+  heading.appendChild(headingActions);
+  section.appendChild(heading);
 
   const noteForm = postForm(
     payload,
@@ -972,3 +1207,14 @@ function deleteForm(payload: FormPayload): HTMLElement {
   });
   return form;
 }
+
+// One global closer for the native gear menus; the summary itself toggles the
+// details element, so this only needs to dismiss a menu on an outside click.
+document.addEventListener("click", (event) => {
+  if (event.target instanceof Element && event.target.closest(".toolbar-menu")) return;
+  for (const menu of document.querySelectorAll<HTMLDetailsElement>(
+    "details.toolbar-menu[open]",
+  )) {
+    menu.open = false;
+  }
+});

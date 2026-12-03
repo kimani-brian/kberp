@@ -69,6 +69,12 @@ function boot(): void {
           menu: current.menu,
           view: current.search.get("view") ?? "",
           group_by: current.search.get("group_by") ?? "",
+          origin: current.search.get("origin") ?? "",
+          smart_scope: current.search.get("smart_scope") ?? "",
+          partner_id: current.search.get("partner_id") ?? "",
+          parent_id: current.search.get("parent_id") ?? "",
+          product_id: current.search.get("product_id") ?? "",
+          move_type: current.search.get("move_type") ?? "",
         });
         if (token !== renderToken) return;
         const view = registry.get<ListRenderer>("views", "list");

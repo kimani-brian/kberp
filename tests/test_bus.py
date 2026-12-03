@@ -32,6 +32,8 @@ def test_publish_replays_in_id_order(env, db, registry, settings):
 
 def test_prune_removes_only_old_messages(env, db, registry, settings):
     bus = Bus(db, registry, settings)
+    # Web requests may already have published outbox events on this channel.
+    existing = {m["id"] for m in bus.messages_after(["platform"], 0)}
     old = bus.publish("platform", "test.old", {})
     fresh = bus.publish("platform", "test.fresh", {})
     db.execute(
@@ -39,7 +41,10 @@ def test_prune_removes_only_old_messages(env, db, registry, settings):
         (old,),
     )
     assert bus.prune(older_than_minutes=60) == 1
-    assert [m["id"] for m in bus.messages_after(["platform"], 0)] == [fresh]
+    remaining = [
+        m["id"] for m in bus.messages_after(["platform"], 0) if m["id"] not in existing
+    ]
+    assert remaining == [fresh]
 
 
 def test_worker_broadcasts_processed_events(env, db, registry, settings):

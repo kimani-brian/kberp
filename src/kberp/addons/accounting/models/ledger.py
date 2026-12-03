@@ -229,6 +229,8 @@ class MoveLine(BaseModel):
     analytic_account_id = f.Many2one(
         "accounting.analytic_account", string="Analytic Account"
     )
+    origin_line_model = f.Char(string="Source Line Model")
+    origin_line_id = f.Integer(string="Source Line")
     tax_id = f.Many2one("accounting.tax", string="Tax")
     qty = f.Float(default=1, string="Quantity")
     price_unit = f.Monetary(default=0, string="Unit Price")

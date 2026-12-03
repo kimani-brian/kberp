@@ -52,10 +52,127 @@ def test_view_load_matches_the_server_renderer(admin, env):
     )["result"]
     assert all(row["is_company"] for row in filtered["records"])
 
+    combined = _rpc(
+        admin,
+        "view.load",
+        {
+            "app": "contacts",
+            "action_id": aid,
+            "filter": "companies,archived",
+            "search_field": "email",
+        },
+        token,
+    )["result"]
+    assert combined["selected_filters"] == ["companies", "archived"]
+    assert combined["selected_filter"] == "companies,archived"
+    assert combined["search_field"] == "email"
+
     searched = _rpc(
         admin, "view.load", {"app": "contacts", "action_id": aid, "q": "Amina"}, token
     )["result"]
     assert [row["name"] for row in searched["records"]] == ["Amina Wanjiru"]
+
+
+def test_sales_and_purchase_view_load_scopes_filters_to_the_action(admin, env):
+    token = csrf_from(admin, "/apps")
+    for app_key, xml_id, expected, excluded, link_label in (
+        (
+            "sales",
+            "sales.action_quotation",
+            {"draft", "sent"},
+            {"sale", "cancelled"},
+            "Orders",
+        ),
+        (
+            "purchase",
+            "purchase.action_rfq",
+            {"draft", "sent"},
+            {"purchase", "cancel"},
+            "Purchase Orders",
+        ),
+    ):
+        data = _rpc(
+            admin,
+            "view.load",
+            {"app": app_key, "action_id": action_id(env, xml_id)},
+            token,
+        )["result"]
+        filters = {flt["name"] for flt in data["search"]["filters"]}
+        assert expected <= filters
+        assert excluded.isdisjoint(filters)
+        assert data["empty_state_link"]["label"] == link_label
+
+
+def test_breadcrumbs_navigate_to_parent_menu_actions(admin, env):
+    purchase_action = action_id(env, "purchase.action_purchase_order")
+    rfq_action = action_id(env, "purchase.action_rfq")
+    purchase_menu = env["core.ir_ui_menu"].search(
+        [("xml_id", "=", "purchase.menu_purchase_order_list")], limit=1
+    )[0]
+    rfq_menu = env["core.ir_ui_menu"].search(
+        [("xml_id", "=", "purchase.menu_purchase_rfqs")], limit=1
+    )[0]
+    token = csrf_from(admin, "/apps")
+
+    data = _rpc(
+        admin,
+        "view.load",
+        {"app": "purchase", "action_id": purchase_action, "menu": purchase_menu},
+        token,
+    )["result"]
+    crumbs = data["breadcrumbs"]
+
+    assert data["action"]["name"] == "Purchase Orders"
+    assert next(crumb for crumb in crumbs if crumb["name"] == "Orders")["url"] == (
+        f"/apps/purchase/action/{rfq_action}?menu={rfq_menu}"
+    )
+    assert next(
+        crumb for crumb in crumbs if crumb["name"] == "Purchase Orders"
+    )["url"] is None
+    assert crumbs[-1] == {
+        "name": "Purchase Orders",
+        "url": None,
+        "current": True,
+    }
+    assert sum(crumb["name"] == "Purchase Orders" for crumb in crumbs) == 1
+    assert sum(crumb["current"] for crumb in crumbs) == 1
+
+    rfq_data = _rpc(
+        admin,
+        "view.load",
+        {"app": "purchase", "action_id": rfq_action, "menu": rfq_menu},
+        token,
+    )["result"]
+    assert rfq_data["breadcrumbs"] == [
+        {"name": "Requests for Quotation", "url": None, "current": True}
+    ]
+
+    form = _rpc(
+        admin,
+        "view.form",
+        {"app": "purchase", "action_id": purchase_action, "menu": purchase_menu},
+        token,
+    )["result"]
+    assert form["breadcrumbs"][-2] == {
+        "name": "Purchase Orders",
+        "url": f"/apps/purchase/action/{purchase_action}?menu={purchase_menu}",
+        "current": False,
+    }
+    assert form["breadcrumbs"][-1]["url"] is None
+    assert form["breadcrumbs"][-1]["current"] is True
+    assert form["breadcrumbs"][-1]["name"].startswith("New ")
+
+    page = admin.get(
+        f"/apps/purchase/action/{purchase_action}/new?menu={purchase_menu}"
+    ).get_data(as_text=True)
+    assert f'href="/apps/purchase/action/{rfq_action}?menu={rfq_menu}"' in page
+    assert f'href="/apps/purchase/action/{purchase_action}?menu={purchase_menu}"' in page
+
+    purchase_list = admin.get(
+        f"/apps/purchase/action/{purchase_action}?menu={purchase_menu}"
+    ).get_data(as_text=True)
+    assert "<h1>Purchase Orders</h1>" in purchase_list
+    assert 'placeholder="Search purchase orders…"' in purchase_list
 
 
 def test_view_form_and_save_roundtrip(admin, env):

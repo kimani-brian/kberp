@@ -130,8 +130,14 @@ def confirm(env: Env, order_id: int) -> dict[str, Any]:
         lines=_receipt_lines(order),
         scheduled_date=dt.date.today() + dt.timedelta(days=lead),
     )
+    confirmed_at = dt.datetime.now(dt.UTC)
     env.with_context(allow_confirmed=True)["purchase.order"].write(
-        [order_id], {"state": "purchase", "date_order": dt.datetime.now(dt.UTC)}
+        [order_id],
+        {
+            "state": "purchase",
+            "date_order": confirmed_at,
+            "date_approve": confirmed_at,
+        },
     )
     _log(env, order_id, "Purchase order confirmed. Receipt requested.")
     emit(
@@ -145,6 +151,43 @@ def confirm(env: Env, order_id: int) -> dict[str, Any]:
         },
     )
     return {"ok": True, "message": "Purchase order confirmed.", "state": "purchase"}
+
+
+@object_action(MODEL, "action_reset")
+def reset_to_draft(env: Env, order_id: int) -> dict[str, Any]:
+    """Put a cancelled purchase order back into the RFQ stage."""
+    order = _read(env, order_id)
+    _require_state(order, ("cancel",), "reset")
+    env["purchase.order"].write(
+        [order_id], {"state": "draft", "date_order": None, "date_approve": None}
+    )
+    _log(env, order_id, "Purchase order reset to draft.")
+    return {"ok": True, "message": "Purchase order reset to draft.", "state": "draft"}
+
+
+@object_action(MODEL, "action_receive")
+def receive(env: Env, order_id: int) -> dict[str, Any]:
+    """Open the receipt created for this order, like Odoo's Receive button."""
+    from urllib.parse import quote
+
+    order = _read(env, order_id)
+    _require_state(order, ("purchase",), "receive")
+    picking_ids = env["inventory.picking"].search(
+        [("origin", "=", order["name"]), ("picking_type", "=", "in")], order="id"
+    )
+    if not picking_ids:
+        raise ValidationError("this order has no receipt to receive")
+    actions = env["core.ir_act_window"].search(
+        [("xml_id", "=", "inventory.action_receipt")], limit=1
+    )
+    if not actions:
+        raise ValidationError("the Receipts action is not configured")
+    base = f"/apps/inventory/action/{actions[0]}"
+    if len(picking_ids) == 1:
+        url = f"{base}/{picking_ids[0]}"
+    else:
+        url = f"{base}?origin={quote(order['name'])}"
+    return {"ok": True, "message": "Opening the receipt.", "url": url}
 
 
 @object_action(MODEL, "action_cancel")

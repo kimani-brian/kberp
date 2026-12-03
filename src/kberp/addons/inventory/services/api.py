@@ -65,6 +65,24 @@ def available_qty(env, product_id: int, location_id: int) -> float:
     )
 
 
+def related_pickings(env, *, origin: str, picking_type: str | None = None) -> list[int]:
+    """Return a transfer and every backorder derived from its source document."""
+    model = env["inventory.picking"]
+    root_domain: list[Any] = [("origin", "=", origin)]
+    if picking_type:
+        root_domain.append(("picking_type", "=", picking_type))
+    related = set(model.search(root_domain, order="id"))
+    frontier = set(related)
+    while frontier:
+        domain: list[Any] = [("backorder_id", "in", list(frontier))]
+        if picking_type:
+            domain.append(("picking_type", "=", picking_type))
+        children = set(model.search(domain, order="id")) - related
+        related.update(children)
+        frontier = children
+    return sorted(related)
+
+
 def _create_picking(
     env,
     *,
@@ -96,6 +114,8 @@ def _create_picking(
             "uom_id": line.get("uom_id"),
             "lot_id": line.get("lot_id"),
             "package_id": line.get("package_id"),
+            "origin_line_model": line.get("origin_line_model"),
+            "origin_line_id": line.get("origin_line_id"),
             "source_location_id": source,
             "dest_location_id": destination,
             "note": line.get("note") or "",
@@ -295,6 +315,8 @@ def reserve(env, picking_id: int) -> int:
                     "uom_id": _location_id(move.get("uom_id")),
                     "lot_id": _location_id(move.get("lot_id")),
                     "package_id": _location_id(move.get("package_id")),
+                    "origin_line_model": move.get("origin_line_model"),
+                    "origin_line_id": move.get("origin_line_id"),
                 }
             )
             created += 1
@@ -533,12 +555,11 @@ def count_documents(env, partner_id: int, company_id: int | None = None) -> int:
 def cancel_deliveries(env, *, origin: str) -> int:
     """Cancel every non-done delivery linked to a document."""
     pickings = env["inventory.picking"]
-    ids = pickings.search(
-        [("origin", "=", origin), ("picking_type", "=", "out"), ("state", "!=", "done")]
-    )
-    for picking_id in ids:
+    ids = related_pickings(env, origin=origin, picking_type="out")
+    open_ids = [row["id"] for row in pickings.read(ids) if row["state"] not in ("done", "cancel")]
+    for picking_id in open_ids:
         cancel(env, picking_id)
-    return len(ids)
+    return len(open_ids)
 
 
 def cancel_receipts(env, *, origin: str) -> int:

@@ -24,12 +24,12 @@
       <form string="Transfer">
         <header>
           <button name="action_check" string="Check Availability" type="object"/>
-          <button name="action_validate" string="Validate" type="object"/>
+          <button name="action_validate" string="Validate" type="object" class="btn-primary"/>
           <button name="action_cancel" string="Cancel" type="object"/>
         </header>
         <sheet>
           <group string="Transfer">
-            <field name="state" widget="status"/>
+            <field name="state" widget="status" statusbar_visible="draft,assigned,done"/>
             <field name="operation_type_id"/>
             <field name="partner_id"/>
             <field name="scheduled_date"/>

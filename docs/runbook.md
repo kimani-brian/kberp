@@ -14,7 +14,7 @@ the day-to-day guide; [`cutover.md`](cutover.md) covers the one-time go-live and
 | Metrics | `curl -fsS -H "Authorization: Bearer $KB_METRICS_TOKEN" localhost:8069/metrics` | request count, latency, errors, outbox depth |
 | Logs | `docker compose logs --tail=200 web worker` | every request carries an `X-Request-ID`; no tracebacks |
 | Build | `make build-id` vs `/readyz` `build_id` vs the top-right stamp | all three equal |
-| UI | `make smoke-all` before a demo or release | 22 + 132 + 50 browser checks pass |
+| UI | `make smoke-all` before a demo or release | 24 + 132 + 50 browser checks pass |
 | Demo data | `select count(*) from core.partner` before go-live | 1 (the administrator's contact only) |
 | Outbox | `docker compose exec db psql -U kberp -d kberp -c "select state, count(*) from platform.outbox_event group by 1;"` | no growing `pending` backlog; `failed` rows have an `error` |
 | Cron | `docker compose exec db psql -U kberp -d kberp -c "select name, next_call from core.ir_cron order by next_call;"` | `next_call` advances; no job stuck in the past |

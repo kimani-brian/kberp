@@ -263,7 +263,7 @@ Quotation ─── Quotation Sent ─── Sales Order ─── Cancelled
 | URL is truth | `/apps/<app>/<action-path>[/<record-id>]` |
 | Reload | Same view, same filters, same page |
 | Back/forward | Traverses view and record history |
-| App home | Clicking the app name goes to the app's default action |
+| App home | Opens the first actionable menu; Inventory Overview and Accounting Dashboard remain dashboards, not skipped client actions |
 | New tab | `Ctrl/Cmd+click` on a menu opens a new tab at the same action |
 | Deep link to record | Opens the record form with breadcrumbs |
 | Unknown path | 404 page with "Back to apps" and search |
@@ -341,10 +341,9 @@ Rules:
 
 | Element | Spec |
 |---|---|
-| Search input | Free text; searches the model's `_rec_names_search` fields |
-| Filter chips | Removable; each shows field + operator + value |
-| Quick filters | "My records", "This month", "Draft", "To invoice" |
-| Group by | One or more fields; chips with remove |
+| Search input | Free text across searchable fields, or narrowed to a field from the search-field selector |
+| Quick filters | Preset filters in a dropdown; multiple filters can be combined and removed individually as chips inside the search bar. Only filters compatible with the current action's domain are offered |
+| Group by | One selected field from a dropdown; the active grouping can be removed |
 | Favourites | Save current search with a name; shared or private |
 | Default | Each action declares its default filters |
 | Date range | Presets (today, this week, month, quarter, year, custom) |

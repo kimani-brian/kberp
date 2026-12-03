@@ -88,8 +88,115 @@
     }
   });
 
+  // -- Live document line maths ------------------------------------------
+  function lineCell(row, name) {
+    return $$("[name]", row).find((field) => (field.getAttribute("name") || "").endsWith(`[${name}]`)) || null;
+  }
+  function lineAmount(row) {
+    const qty = Number(lineCell(row, "qty")?.value || 0);
+    const price = Number(lineCell(row, "price_unit")?.value || 0);
+    const discount = Number(lineCell(row, "discount")?.value || 0);
+    return qty * price * (1 - discount / 100);
+  }
+  function recalcLine(row) {
+    const amount = lineAmount(row).toFixed(2);
+    const subtotal = lineCell(row, "subtotal");
+    if (!subtotal) return;
+    if ("value" in subtotal) subtotal.value = amount;
+    else subtotal.textContent = amount;
+  }
+  function recalcTotals(form) {
+    let untaxed = 0;
+    let tax = 0;
+    $$(".line-editor tbody tr", form).forEach((row) => {
+      const subtotal = lineAmount(row);
+      untaxed += subtotal;
+      const select = $(".tax-select", row);
+      if (select) {
+        const rate = [...select.options]
+          .filter((option) => option.selected)
+          .reduce((sum, option) => sum + Number(option.dataset.rate || 0), 0);
+        tax += subtotal * rate / 100;
+      }
+    });
+    $$(".form-total-row", form).forEach((row) => {
+      const label = $("span", row)?.textContent.trim();
+      const value = $("strong", row);
+      if (!value) return;
+      if (label === "Untaxed Amount") value.textContent = untaxed.toFixed(2);
+      else if (label === "Tax" || label.startsWith("VAT")) value.textContent = tax.toFixed(2);
+      else if (label === "Total") value.textContent = (untaxed + tax).toFixed(2);
+    });
+  }
+  document.addEventListener("change", (event) => {
+    const field = event.target;
+    if (!field) return;
+    const row = field.closest("tr");
+    if (!row || !row.closest(".line-editor")) return;
+    if (field.matches(".tax-option input")) {
+      recalcTotals(row.closest("form"));
+      return;
+    }
+    const name = field.getAttribute("name") || "";
+    if (!name.startsWith("order_line[")) return;
+    if (/\[(qty|price_unit|discount)\]$/.test(name)) {
+      recalcLine(row);
+      recalcTotals(row.closest("form"));
+    }
+  });
+
+  // -- Date fields -------------------------------------------------------
+  // Native date inputs only open their calendar from the small icon in some
+  // browsers. Clicking anywhere in the field should open it.
+  document.addEventListener("click", (event) => {
+    const date = event.target.closest('input[type="date"], input[type="datetime-local"]');
+    if (!date || typeof date.showPicker !== "function") return;
+    try { date.showPicker(); } catch (_) { /* browser declined; native UI still works */ }
+  });
+
   // -- Record form extras -------------------------------------------------
   document.addEventListener("click", (event) => {
+    const taxTrigger = event.target.closest(".tax-trigger");
+    if (taxTrigger) {
+      event.stopPropagation();
+      const picker = taxTrigger.closest(".tax-picker");
+      const menu = $(".tax-menu", picker);
+      const willOpen = menu.hidden;
+      $$(".tax-picker").forEach((other) => {
+        $(".tax-menu", other).hidden = true;
+        $(".tax-trigger", other).setAttribute("aria-expanded", "false");
+      });
+      if (willOpen) {
+        const rect = taxTrigger.getBoundingClientRect();
+        menu.style.left = `${rect.left}px`;
+        menu.style.top = `${rect.bottom + 4}px`;
+        menu.style.width = `${Math.max(rect.width, 170)}px`;
+      }
+      menu.hidden = !willOpen;
+      taxTrigger.setAttribute("aria-expanded", String(willOpen));
+      return;
+    }
+    const taxOption = event.target.closest(".tax-option input");
+    if (taxOption) {
+      event.stopPropagation();
+      const picker = taxOption.closest(".tax-picker");
+      const value = taxOption.dataset.taxValue;
+      const select = $(".tax-select", picker);
+      const option = [...select.options].find((item) => item.value === value);
+      if (option) option.selected = taxOption.checked;
+      const count = $$(".tax-option input:checked", picker).length;
+      $(".tax-value", picker).textContent = count ? `${count} tax${count === 1 ? "" : "es"}` : "Taxes";
+      return;
+    }
+    if (!event.target.closest(".tax-picker")) {
+      $$(".tax-picker").forEach((picker) => {
+        $(".tax-menu", picker).hidden = true;
+        $(".tax-trigger", picker).setAttribute("aria-expanded", "false");
+      });
+    }
+    if (!event.target.closest(".toolbar-menu")) {
+      $$(".toolbar-menu[open]").forEach((menu) => { menu.open = false; });
+    }
     const favorite = event.target.closest(".favourite-btn");
     if (favorite) {
       const pressed = favorite.getAttribute("aria-pressed") === "true";

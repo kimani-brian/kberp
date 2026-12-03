@@ -3,6 +3,7 @@
 export interface Breadcrumb {
   name: string;
   url: string | null;
+  current: boolean;
 }
 
 export interface WindowAction {
@@ -15,6 +16,7 @@ export interface WindowAction {
 export interface SelectionOption {
   value: string | number;
   label: string;
+  rate?: number;
 }
 
 export interface ListColumn {
@@ -80,13 +82,19 @@ export interface ListPayload {
   fields_meta: Record<string, unknown>;
   q: string;
   selected_filter: string;
+  selected_filters: string[];
+  search_field: string;
   selected_group: string;
+  origin: string;
+  smart_scope: boolean;
+  related_filters: Record<string, number | string>;
   total: number;
   offset: number;
   limit: number;
   prev_offset: number;
   next_offset: number | null;
   menu_id: number | null;
+  empty_state_link: { label: string; url: string } | null;
   breadcrumbs: Breadcrumb[];
   can_create: boolean;
   can_write: boolean;
@@ -103,6 +111,7 @@ export interface FormField {
   readonly: boolean;
   options: SelectionOption[];
   value: unknown;
+  display?: string;
   rows: number | string;
   subfields?: FormField[];
   lines?: Array<RecordValues & { id: number }>;
@@ -112,6 +121,8 @@ export interface FormField {
 export interface FormButton {
   name: string;
   label: string;
+  class?: string;
+  group?: string;
   visible?: boolean;
 }
 
@@ -128,6 +139,7 @@ export interface FormPage {
 export interface FormReport {
   name: string;
   label: string;
+  after?: string;
 }
 
 export interface FormStage {
@@ -183,6 +195,8 @@ export interface SmartButton {
   key: string;
   label: string;
   count: number;
+  tone?: string;
+  url?: string | null;
 }
 
 export interface FormPayload {
@@ -208,4 +222,5 @@ export interface FormPayload {
   ok?: boolean;
   id?: number;
   message?: string;
+  url?: string;
 }

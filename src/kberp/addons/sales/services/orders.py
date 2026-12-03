@@ -37,18 +37,31 @@ def _read(env: Env, order_id: int) -> dict[str, Any]:
     return rows[0]
 
 
-def _delivery_lines(order: dict[str, Any]) -> list[dict[str, Any]]:
+def _delivery_lines(order: dict[str, Any], env: Env) -> list[dict[str, Any]]:
+    order_lines = order.get("order_line", [])
+    product_ids = {
+        product.get("id")
+        for line in order_lines
+        if isinstance((product := line.get("product_id")), dict) and product.get("id")
+    }
+    products = env["core.product_template"].read(list(product_ids))
+    product_types = {product["id"]: product.get("type") for product in products}
     result = []
-    for line in order.get("order_line", []):
+    for line in order_lines:
         product = line.get("product_id") or {}
         uom = line.get("uom_id") or {}
+        product_id = product.get("id") if isinstance(product, dict) else product
+        if not product_id or product_types.get(product_id) == "service":
+            continue
         result.append(
             {
-                "product_id": product.get("id") if isinstance(product, dict) else product,
+                "product_id": product_id,
                 "name": line.get("name"),
                 "qty": line.get("qty", 0),
                 "uom_id": uom.get("id") if isinstance(uom, dict) else uom,
                 "note": line.get("note") or "",
+                "origin_line_model": "sales.order_line",
+                "origin_line_id": line["id"],
             }
         )
     return result
@@ -111,18 +124,22 @@ def confirm(env: Env, order_id: int) -> dict[str, Any]:
     if not partner_id:
         raise ValidationError("the quotation has no customer")
     partner_id = int(partner_id)
-    picking_id = create_delivery(
-        env,
-        origin=order["name"],
-        partner_id=int(partner_id),
-        company_id=company_id,
-        lines=_delivery_lines(order),
-        scheduled_date=dt.date.today() + dt.timedelta(days=7),
+    delivery_lines = _delivery_lines(order, env)
+    picking_id = (
+        create_delivery(
+            env,
+            origin=order["name"],
+            partner_id=int(partner_id),
+            company_id=company_id,
+            lines=delivery_lines,
+            scheduled_date=dt.date.today() + dt.timedelta(days=7),
+        )
+        if delivery_lines
+        else None
     )
-    env["sales.order"].write(
-        [order_id], {"state": "sale", "date_order": dt.datetime.now(dt.UTC)}
-    )
-    _log(env, order_id, "Quotation confirmed. Delivery requested.")
+    env["sales.order"].write([order_id], {"state": "sale", "date_order": dt.datetime.now(dt.UTC)})
+    message = "Quotation confirmed. Delivery requested." if picking_id else "Quotation confirmed."
+    _log(env, order_id, message)
     emit(
         env,
         "sales.order.confirmed",

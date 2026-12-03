@@ -51,26 +51,52 @@ APP_GROUPS = {
 
 log = logging.getLogger("kberp.web")
 
-# Smart buttons shown on a contact. A button appears only when its model
-# exists, so nothing points at a screen a later phase has not shipped yet.
-SMART_BUTTONS: tuple[tuple[str, str, str | None, list[Any]], ...] = (
-    ("addresses", "Addresses", None, []),
-    ("bank_accounts", "Bank Accounts", "core.bank_account", []),
-    ("sales", "Sales", "sales.order", []),
-    ("purchases", "Purchases", "purchase.order", []),
+
+def _simple_domain_constraints(domain: list[Any]) -> dict[str, set[Any]]:
+    """Return equality constraints only for conjunction-only domains."""
+    constraints: dict[str, set[Any]] = {}
+    for token in domain:
+        if not isinstance(token, tuple) or len(token) != 3:
+            return {}
+        field, operator, value = token
+        if operator == "=":
+            allowed = {value}
+        elif operator == "in" and isinstance(value, (list, tuple, set)):
+            allowed = set(value)
+        else:
+            continue
+        current = constraints.get(field)
+        constraints[field] = allowed if current is None else current & allowed
+    return constraints
+
+
+# Smart buttons shown on a contact. Each entry names a real list action and a
+# field used to scope that list to the contact.
+SMART_BUTTONS: tuple[
+    tuple[str, str, str | None, list[Any], str, str, str], ...
+] = (
+    ("addresses", "Addresses", None, [], "contacts.action_partner", "contacts", "parent_id"),
+    ("bank_accounts", "Bank Accounts", "core.bank_account", [], "contacts.action_bank_account", "contacts", "partner_id"),
+    ("sales", "Sales", "sales.order", [], "sales.action_sale_order", "sales", "partner_id"),
+    ("purchases", "Purchases", "purchase.order", [], "purchase.action_purchase_order", "purchase", "partner_id"),
     (
         "invoiced",
         "Invoiced",
         "accounting.move",
         [("move_type", "in", ["out_invoice", "out_refund"])],
+        "accounting.action_invoice",
+        "accounting",
+        "partner_id",
     ),
     (
         "vendor_bills",
         "Vendor Bills",
         "accounting.move",
         [("move_type", "in", ["in_invoice", "in_refund"])],
+        "accounting.action_bill",
+        "accounting",
+        "partner_id",
     ),
-    ("lots", "Lots/Serials", "inventory.lot", []),
 )
 
 class Application:
@@ -394,38 +420,147 @@ class Application:
         return None
 
     def _first_menu_url(self, nodes: list[dict[str, Any]]) -> str | None:
-        """Depth-first first real action, matching how Odoo opens an app."""
+        """Return the first actionable menu, including client-action dashboards."""
         for node in nodes:
             url = node.get("url")
-            if url and "/action/" in url:
+            if url:
                 return url
             child = self._first_menu_url(node.get("children") or [])
             if child:
                 return child
         return None
 
+    def _find_menu(self, nodes: list[dict[str, Any]], menu_id: int) -> dict[str, Any] | None:
+        for node in nodes:
+            if node["id"] == menu_id:
+                return node
+            found = self._find_menu(node.get("children") or [], menu_id)
+            if found:
+                return found
+        return None
+
+    def _dashboard_menu_links(
+        self, nodes: list[dict[str, Any]], labels: tuple[str, ...]
+    ) -> list[dict[str, str]]:
+        links: dict[str, dict[str, str]] = {}
+
+        def visit(items: list[dict[str, Any]]) -> None:
+            for node in items:
+                if (
+                    node["name"] in labels
+                    and node.get("action_type") == "window"
+                    and node.get("url")
+                ):
+                    links.setdefault(
+                        node["name"], {"label": node["name"], "url": node["url"]}
+                    )
+                visit(node.get("children") or [])
+
+        visit(nodes)
+        return [links[label] for label in labels if label in links]
+
     def menu_url(self, app_key: str, node: dict[str, Any]) -> str | None:
         return self._menu_url(app_key, node)
 
     def _breadcrumbs(
-        self, env: Env, app_key: str, menu_id: int | None, action_name: str
+        self,
+        env: Env,
+        app_key: str,
+        menu_id: int | None,
+        action: dict[str, Any],
+        current_label: str,
+        *,
+        is_record: bool = False,
     ) -> list[dict[str, Any]]:
         crumbs: list[dict[str, Any]] = [
-            {"name": self._app_name(app_key), "url": f"/apps/{app_key}"}
+            {
+                "name": self._app_name(app_key),
+                "url": f"/apps/{app_key}",
+                "current": False,
+            }
         ]
+        menu_rows = self._menu_rows(env, None) if menu_id else []
+        rows: dict[int, dict[str, Any]] = {}
+        children: dict[int, list[dict[str, Any]]] = {}
+        chain: list[dict[str, Any]] = []
+        rows = {row["id"]: row for row in menu_rows}
+        for row in menu_rows:
+            parent = row.get("parent_id")
+            parent_id = parent.get("id") if isinstance(parent, dict) else parent
+            if parent_id:
+                children.setdefault(parent_id, []).append(row)
+
+        def first_menu_url(row: dict[str, Any]) -> str | None:
+            if not self._visible(row.get("groups"), env.user):
+                return None
+            url = self._menu_url(app_key, row)
+            if url:
+                return url
+            for child in children.get(row["id"], []):
+                url = first_menu_url(child)
+                if url:
+                    return url
+            return None
+
         if menu_id:
-            rows = {r["id"]: r for r in self._menu_rows(env, None)}
-            chain = []
             cursor: int | None = menu_id
             while cursor in rows:
                 row = rows[cursor]
                 chain.append(row)
                 parent = row.get("parent_id")
                 cursor = parent.get("id") if isinstance(parent, dict) else (parent or 0)
-            for row in reversed(chain):
-                crumbs.append({"name": row["name"], "url": None})
-        if action_name:
-            crumbs.append({"name": action_name, "url": None})
+
+        def first_action_url(row: dict[str, Any]) -> str | None:
+            if not self._visible(row.get("groups"), env.user):
+                return None
+            url = self._menu_url(app_key, row)
+            if url and "/action/" in url:
+                return url
+            for child in children.get(row["id"], []):
+                url = first_action_url(child)
+                if url:
+                    return url
+            return None
+
+        def targets_action(url: str | None, action_id: int) -> bool:
+            if url is None or "/action/" not in url:
+                return False
+            target_id = url.split("/action/", 1)[1].split("/", 1)[0].split("?", 1)[0]
+            return target_id == str(action_id)
+
+        if not is_record and menu_id:
+            root = self._app_root_menu(env, app_key)
+            if root and targets_action(first_action_url(root), action["id"]):
+                crumbs.clear()
+
+        row_targets_current_action = False
+        for row in reversed(chain):
+            direct_url = (
+                self._menu_url(app_key, row)
+                if self._visible(row.get("groups"), env.user)
+                else None
+            )
+            url = direct_url or first_menu_url(row)
+            action_url = direct_url if direct_url and "/action/" in direct_url else first_action_url(row)
+            is_current_action = targets_action(action_url, action["id"])
+            row_targets_current_action = is_current_action
+            if is_current_action and not is_record:
+                continue
+            crumbs.append({"name": row["name"], "url": url, "current": False})
+
+        if is_record:
+            if not row_targets_current_action:
+                crumbs.append(
+                    {
+                        "name": action["name"],
+                        "url": f"/apps/{app_key}/action/{action['id']}"
+                        + (f"?menu={menu_id}" if menu_id else ""),
+                        "current": False,
+                    }
+                )
+            crumbs.append({"name": current_label, "url": None, "current": True})
+        else:
+            crumbs.append({"name": current_label, "url": None, "current": True})
         return crumbs
 
     def _resolve_action(self, env: Env, action_id: int) -> dict[str, Any]:
@@ -587,28 +722,50 @@ class Application:
             if root and visible
             else []
         )
-        # Odoo opens an app on its first real menu, not on a landing page. A
-        # client "Dashboard" menu only points back here, so skip it and use the
-        # first window action in menu order. Users who cannot see the app root
-        # keep the shell page instead of being bounced into a 403.
-        first = (
-            self._first_menu_url(menus)
-            if visible and self._app_allowed(app_key, user)
-            else None
-        )
-        if first:
+        app_access = visible and self._app_allowed(app_key, user)
+        first = self._first_menu_url(menus) if app_access else None
+        selected_menu = self._find_menu(menus, menu_id) if menu_id and app_access else None
+        if selected_menu and selected_menu.get("action_type") == "window":
+            return redirect(selected_menu["url"])
+        if selected_menu is None and first:
             return redirect(first)
+        if selected_menu is None:
+            menu_id = None
+
+        dashboard = None
+        dashboard_title = None
+        if selected_menu and selected_menu.get("action_type") == "client":
+            dashboard_title = selected_menu["name"]
+            if app_key == "inventory":
+                dashboard = self._inventory_dashboard(env, menus)
+            elif app_key == "accounting":
+                dashboard = self._accounting_dashboard(env, menus)
+
+        page_title = (
+            f"{manifest.label} {dashboard_title}"
+            if dashboard_title and app_key in {"inventory", "accounting"}
+            else manifest.label
+        )
+        breadcrumbs = (
+            [
+                {"name": manifest.label, "url": "/apps", "current": False},
+                {"name": selected_menu["name"], "url": None, "current": True},
+            ]
+            if selected_menu
+            else [{"name": manifest.label, "url": None, "current": True}]
+        )
         return self._render(
             "app_home.html",
             self._context(
                 request,
-                title=f"{manifest.label} - KB ERP",
+                title=f"{page_title} - KB ERP",
                 current_app={"key": app_key, "name": manifest.label},
                 menus=menus,
-                dashboard=None,
-                dashboard_title=None,
+                dashboard=dashboard,
+                dashboard_title=dashboard_title,
+                page_title=page_title,
                 menu_id=menu_id,
-                breadcrumbs=[{"name": manifest.label, "url": None}],
+                breadcrumbs=breadcrumbs,
             ),
         )
 
@@ -623,6 +780,68 @@ class Application:
                 {"label": "Companies", "value": str(env["core.company"].search_count([]))},
                 {"label": "Apps", "value": str(len(self.registry.apps()))},
             ]
+        }
+
+    def _inventory_dashboard(
+        self, env: Env, menus: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        pending_states = [("state", "in", ["draft", "assigned"])]
+        return {
+            "kpis": [
+                {
+                    "label": "Products",
+                    "value": str(env["core.product_template"].search_count([])),
+                },
+                {
+                    "label": "Receipts to Process",
+                    "value": str(
+                        env["inventory.picking"].search_count(
+                            [("picking_type", "=", "in"), *pending_states]
+                        )
+                    ),
+                },
+                {
+                    "label": "Deliveries to Process",
+                    "value": str(
+                        env["inventory.picking"].search_count(
+                            [("picking_type", "=", "out"), *pending_states]
+                        )
+                    ),
+                },
+            ],
+            "links": self._dashboard_menu_links(
+                menus, ("Receipts", "Deliveries", "Products", "Stock")
+            ),
+        }
+
+    def _accounting_dashboard(
+        self, env: Env, menus: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        moves = env["accounting.move"]
+        return {
+            "kpis": [
+                {
+                    "label": "Customer Invoices",
+                    "value": str(
+                        moves.search_count([("move_type", "=", "out_invoice")])
+                    ),
+                },
+                {
+                    "label": "Vendor Bills",
+                    "value": str(
+                        moves.search_count([("move_type", "=", "in_invoice")])
+                    ),
+                },
+                {
+                    "label": "Journal Entries",
+                    "value": str(
+                        moves.search_count([("move_type", "=", "entry")])
+                    ),
+                },
+            ],
+            "links": self._dashboard_menu_links(
+                menus, ("Invoices", "Bills", "Journal Entries", "Journals")
+            ),
         }
 
     def on_settings(self, request: Request) -> Response:
@@ -648,7 +867,7 @@ class Application:
                 dashboard=self._settings_dashboard(env),
                 dashboard_title=self._dashboard_title("settings"),
                 menu_id=None,
-                breadcrumbs=[{"name": "Settings", "url": None}],
+                breadcrumbs=[{"name": "Settings", "url": None, "current": True}],
                 is_settings=True,
             ),
         )
@@ -663,10 +882,14 @@ class Application:
             action_id,
             q=request.args.get("q") or "",
             filter_name=request.args.get("filter") or "",
+            search_field=request.args.get("search_field") or "",
             offset=request.args.get("offset", type=int, default=0) or 0,
             menu_id=request.args.get("menu", type=int),
             view=request.args.get("view") or "",
             group_by=request.args.get("group_by") or "",
+            origin=request.args.get("origin") or "",
+            smart_scope=request.args.get("smart_scope") == "1",
+            related_filters=self._related_filter_args(request.args),
         )
         context = self._context(
             request,
@@ -685,10 +908,14 @@ class Application:
         *,
         q: str = "",
         filter_name: str = "",
+        search_field: str = "",
         offset: int = 0,
         menu_id: int | None = None,
         view: str = "",
         group_by: str = "",
+        origin: str = "",
+        smart_scope: bool = False,
+        related_filters: dict[str, int | str] | None = None,
     ) -> dict[str, Any]:
         action = self._resolve_action(env, action_id)
         model_name = action["res_model"]
@@ -703,7 +930,17 @@ class Application:
             if kanban_row
             else None
         )
-        selected_view = "kanban" if view == "kanban" and kanban else "list"
+        modes = [item.strip() for item in (action.get("view_mode") or "").split(",") if item.strip()]
+        if view == "kanban" and kanban:
+            selected_view = "kanban"
+        elif view == "list":
+            selected_view = "list"
+        else:
+            preferred = modes[0] if modes else "list"
+            selected_view = "kanban" if preferred == "kanban" and kanban else "list"
+        product_cards = (
+            selected_view == "kanban" and model_name == "core.product_template"
+        )
 
         search_row = self._resolve_view(env, model_name, "search")
         search = (
@@ -713,14 +950,82 @@ class Application:
         )
 
         q = (q or "").strip()
-        selected = filter_name or ""
+        action_domain = [] if smart_scope else views.parse_domain(action.get("domain"))
+        action_constraints = _simple_domain_constraints(action_domain)
+        if action_constraints:
+            filter_constraints = {
+                flt["name"]: _simple_domain_constraints(flt["domain"])
+                for flt in search["filters"]
+            }
+            search["filters"] = [
+                flt
+                for flt in search["filters"]
+                if not any(
+                    field in filter_constraints[flt["name"]]
+                    and not (values & filter_constraints[flt["name"]][field])
+                    for field, values in action_constraints.items()
+                )
+            ]
+        requested_filters = [name for name in (filter_name or "").split(",") if name]
+        available_filters = {flt["name"] for flt in search["filters"]}
+        invalid_filters = set(requested_filters) - available_filters
+        if invalid_filters:
+            raise ValidationError(
+                f"unknown search filter: {', '.join(sorted(invalid_filters))}"
+            )
+        selected_filters = [
+            flt["name"]
+            for flt in search["filters"]
+            if flt["name"] in requested_filters
+        ]
+        selected = ",".join(selected_filters)
+        search_field_names = {field["name"] for field in search["search_fields"]}
+        if search_field and search_field not in search_field_names:
+            raise ValidationError(f"unknown search field: {search_field}")
         group_names = {group["name"] for group in search["group_bys"]}
         selected_group = group_by if group_by in group_names else ""
-        domain = views.parse_domain(action.get("domain"))
+        domain = list(action_domain)
+        related_filters = related_filters or {}
+        for field_name in ("partner_id", "parent_id", "product_id"):
+            record_id = related_filters.get(field_name)
+            if record_id is None:
+                continue
+            if field_name not in model._fields:
+                raise ValidationError(f"{field_name} cannot filter {model_name}")
+            domain.append((field_name, "=", record_id))
+        move_types = related_filters.get("move_type")
+        if move_types:
+            if model_name != "accounting.move" or not isinstance(move_types, str):
+                raise ValidationError("move_type is only valid for accounting moves")
+            selected_types = move_types.split(",")
+            allowed_types = {"out_invoice", "out_refund", "in_invoice", "in_refund"}
+            if not selected_types or any(value not in allowed_types for value in selected_types):
+                raise ValidationError("invalid move_type filter")
+            domain.append(("move_type", "in", selected_types))
+        origin = (origin or "").strip()
+        if origin and "origin" in model._fields:
+            # Smart buttons open the linked documents only, exactly like Odoo's
+            # stat buttons, instead of dumping every receipt in the warehouse.
+            if model_name == "inventory.picking":
+                domain = domain + [
+                    "|",
+                    ("origin", "=", origin),
+                    ("origin", "like", f"{origin}-BO%"),
+                ]
+            else:
+                domain = domain + [("origin", "=", origin)]
+        else:
+            origin = ""
         if q:
-            domain = domain + self._text_domain(env, model, search["search_fields"], q)
+            fields = [
+                field for field in search["search_fields"]
+                if not search_field or field["name"] == search_field
+            ]
+            domain = domain + self._text_domain(
+                env, model, fields, q, strict=bool(search_field)
+            )
         for flt in search["filters"]:
-            if flt["name"] == selected:
+            if flt["name"] in selected_filters:
                 domain = domain + flt["domain"]
 
         offset = max(int(offset or 0), 0)
@@ -734,12 +1039,17 @@ class Application:
                     group_domain, order=model._order, limit=GROUP_PAGE_SIZE
                 )
                 group["records"] = self._decorate_records(
-                    env, model_name, model.read(group_ids)
+                    env,
+                    model_name,
+                    model.read(group_ids),
+                    product_cards=product_cards,
                 )
             records: list[dict[str, Any]] = []
         else:
             ids = model.search(domain, order=model._order, limit=PAGE_SIZE, offset=offset)
-            records = self._decorate_records(env, model_name, model.read(ids))
+            records = self._decorate_records(
+                env, model_name, model.read(ids), product_cards=product_cards
+            )
         can_create = self._can(env, model_name, "create") and spec["can_create"]
         can_delete = self._can(env, model_name, "unlink") and spec["can_delete"]
         base_url = f"/apps/{app_key}/action/{action_id}"
@@ -755,7 +1065,12 @@ class Application:
             "fields_meta": model.fields_get(),
             "q": q,
             "selected_filter": selected,
+            "selected_filters": selected_filters,
+            "search_field": search_field,
             "selected_group": selected_group,
+            "origin": origin,
+            "smart_scope": smart_scope,
+            "related_filters": related_filters,
             "total": total,
             "offset": offset,
             "limit": PAGE_SIZE,
@@ -766,29 +1081,121 @@ class Application:
                 else None
             ),
             "menu_id": menu_id,
-            "breadcrumbs": self._breadcrumbs(env, app_key, menu_id, action["name"]),
+            "empty_state_link": self._empty_state_link(env, app_key, action),
+            "breadcrumbs": self._breadcrumbs(
+                env, app_key, menu_id, action, action["name"]
+            ),
             "can_create": can_create,
             "can_write": self._can(env, model_name, "write"),
             "can_unlink": can_delete,
             "base_url": base_url,
         }
 
+    def _empty_state_link(
+        self, env: Env, app_key: str, action: dict[str, Any]
+    ) -> dict[str, str] | None:
+        related_actions = {
+            "sales.action_quotation": ("sales.action_sale_order", "Orders"),
+            "purchase.action_rfq": ("purchase.action_purchase_order", "Purchase Orders"),
+        }
+        related = related_actions.get(action.get("xml_id"))
+        if related is None:
+            return None
+        url = self._action_url(env, related[0], app_key)
+        return {"label": related[1], "url": url} if url else None
+
     def _decorate_records(
-        self, env: Env, model_name: str, records: list[dict[str, Any]]
+        self,
+        env: Env,
+        model_name: str,
+        records: list[dict[str, Any]],
+        *,
+        product_cards: bool = False,
     ) -> list[dict[str, Any]]:
-        """Add the virtual statistics column without a query per row."""
-        if model_name != "core.partner" or not records:
+        """Add batched virtual statistics used by contact and product cards."""
+        if not records:
             return records
-        partner_model: Any = env["core.partner"]
-        stats = partner_model.statistics([record["id"] for record in records])
-        for record in records:
-            record["statistics"] = stats.get(
-                record["id"], {"addresses": 0, "bank_accounts": 0}
+        if model_name == "core.partner":
+            partner_model: Any = env["core.partner"]
+            stats = partner_model.statistics([record["id"] for record in records])
+            for record in records:
+                record["statistics"] = stats.get(
+                    record["id"], {"addresses": 0, "bank_accounts": 0}
+                )
+            return records
+        if model_name != "core.product_template" or not product_cards:
+            return records
+
+        storable_ids = [
+            record["id"] for record in records if record.get("type") == "goods"
+        ]
+        raw_company_id = (env.user or {}).get("company_id")
+        if isinstance(raw_company_id, dict):
+            raw_company_id = raw_company_id.get("id")
+        company_id = int(raw_company_id) if raw_company_id else None
+        company_ids = [company_id] if company_id else env["core.company"].search([], limit=1)
+        currency = {}
+        if company_ids:
+            company = env["core.company"].read(company_ids)[0]
+            currency_id = (company.get("currency_id") or {}).get("id")
+            currency = (
+                env["core.currency"].read([currency_id])[0] if currency_id else {}
             )
+        location_model = env["inventory.location"]
+        location_ids = (
+            location_model.search([("usage", "=", "internal")])
+            if storable_ids
+            else []
+        )
+        if company_id and location_ids:
+            locations = [
+                location["id"]
+                for location in location_model.read(location_ids)
+                if not (location.get("company_id") or {}).get("id")
+                or location["company_id"]["id"] == company_id
+            ]
+        else:
+            locations = location_ids
+        quantities: dict[int, float] = {}
+        if storable_ids and locations:
+            quant_model = env["inventory.quant"]
+            quant_ids = quant_model.search(
+                [
+                    ("product_id", "in", storable_ids),
+                    ("location_id", "in", locations),
+                ]
+            )
+            for quant in quant_model.read(quant_ids):
+                product_id = quant["product_id"]["id"]
+                quantities[product_id] = quantities.get(product_id, 0.0) + float(
+                    quant["qty"]
+                )
+
+        symbol = currency.get("symbol") or currency.get("code") or ""
+        decimal_places = max(0, min(int(currency.get("decimal_places") or 2), 6))
+        for record in records:
+            price = f"{float(record.get('list_price') or 0):,.{decimal_places}f}"
+            uom = record.get("uom_id") or {}
+            uom_name = uom.get("name") if isinstance(uom, dict) else ""
+            on_hand = (
+                f"{quantities.get(record['id'], 0.0):,.2f} {uom_name or 'Units'}"
+                if record.get("type") == "goods"
+                else None
+            )
+            record["statistics"] = {
+                "price_label": f"Price: {price} {symbol}".rstrip(),
+                "on_hand_label": f"On hand: {on_hand}" if on_hand else None,
+            }
         return records
 
     def _text_domain(
-        self, env: Env, model: Any, search_fields: list[dict[str, Any]], q: str
+        self,
+        env: Env,
+        model: Any,
+        search_fields: list[dict[str, Any]],
+        q: str,
+        *,
+        strict: bool = False,
     ) -> list[Any]:
         """Turn a free-text search into a domain that fits each field type.
 
@@ -817,6 +1224,8 @@ class Application:
             elif kind in {"char", "text", "selection"}:
                 leaves.append((name, "ilike", q))
         if not leaves:
+            if strict:
+                return [("id", "=", -1)]
             if "name" in model._fields:
                 leaves = [("name", "ilike", q)]
             else:
@@ -859,8 +1268,29 @@ class Application:
                 if record_id is None:
                     new_id = model.create(payload)
                     self._note(env.uid, model_name, new_id, f"{model._description} created.")
+                    record_url = f"/apps/{app_key}/action/{action_id}/{new_id}"
+                    requested = (request.form.get("object_action") or "").strip()
+                    report_name = (request.form.get("print_report") or "").strip()
+                    if requested:
+                        # Odoo saves a new document and runs the clicked header
+                        # button in one go. Keep that flow instead of making the
+                        # user save first and hunt for the button again.
+                        try:
+                            result = object_actions.invoke(
+                                env, model_name, requested, new_id
+                            )
+                        except (ValidationError, AccessError, ConflictError) as exc:
+                            self.auth.add_flash(state["token"], str(exc), "danger")
+                            return redirect(record_url)
+                        self.auth.add_flash(
+                            state["token"], result.get("message", "Action completed.")
+                        )
+                        self._drain_outbox()
+                        return redirect(str(result.get("url") or record_url))
+                    if report_name:
+                        return redirect(f"{record_url}/report/{report_name}")
                     self.auth.add_flash(state["token"], "Record created.")
-                    return redirect(f"/apps/{app_key}/action/{action_id}/{new_id}")
+                    return redirect(record_url)
                 model.write([record_id], payload)
                 self._note(env.uid, model_name, record_id, f"{model._description} updated.")
                 self.auth.add_flash(state["token"], "Record saved.")
@@ -950,12 +1380,18 @@ class Application:
             env["chatter.activity_type"].search([], order="name")
         )
         spec = views.form_spec(env, model, arch, values)
+        related = {
+            button["key"]: button["count"]
+            for button in smart_buttons
+            if button.get("count")
+        }
         self._decorate_buttons(
             model_name,
             spec["buttons"],
             values.get("state"),
             values.get("locked"),
             values,
+            related,
         )
         title = (
             values.get("name") or f"Record {record_id}"
@@ -976,7 +1412,9 @@ class Application:
             "smart_buttons": smart_buttons,
             "fields_meta": model.fields_get(),
             "menu_id": menu_id,
-            "breadcrumbs": self._breadcrumbs(env, app_key, menu_id, action["name"]),
+            "breadcrumbs": self._breadcrumbs(
+                env, app_key, menu_id, action, title, is_record=True
+            ),
             "base_url": base_url,
             "record_url": f"{base_url}/{record_id}" if record_id is not None else f"{base_url}/new",
             "title_text": title,
@@ -1006,24 +1444,36 @@ class Application:
         state: Any,
         locked: Any = False,
         record: dict[str, Any] | None = None,
+        related: dict[str, int] | None = None,
     ) -> None:
         record = record or {}
+        related = related or {}
         for button in buttons:
             name = button["name"]
             if model_name == "sales.order":
                 visible = (
-                    (name == "action_send" and state == "draft")
+                    (name == "action_send" and state in ("draft", "sent"))
                     or (name == "action_confirm" and state in ("draft", "sent"))
-                    or (name == "action_cancel" and state in ("draft", "sent", "sale"))
+                    or (name == "action_cancel" and state in ("draft", "sent", "sale") and not locked)
                     or (name == "action_reset" and state == "cancel")
-                    or (name == "action_invoice" and state == "sale")
+                    or (
+                        name == "action_invoice"
+                        and state == "sale"
+                        and record.get("invoice_status") != "full"
+                    )
                     or (name == "action_lock" and state == "sale" and not locked)
                     or (name == "action_unlock" and state == "sale" and locked)
                 )
             elif model_name == "purchase.order":
                 waiting = record.get("approval_state") == "waiting"
+                receipt_done = record.get("receipt_status") == "full"
+                billed = record.get("invoice_status") == "full"
+                billable = (
+                    record.get("bill_control") == "ordered"
+                    or float(record.get("qty_received") or 0) > 0
+                )
                 visible = (
-                    (name == "action_send" and state == "draft" and not waiting)
+                    (name == "action_send" and state in ("draft", "sent") and not waiting)
                     or (
                         name == "action_confirm"
                         and state in ("draft", "sent")
@@ -1031,8 +1481,24 @@ class Application:
                     )
                     or (name == "action_approve" and waiting)
                     or (name == "action_reject" and waiting)
-                    or (name == "action_cancel" and state in ("draft", "sent", "purchase"))
-                    or (name == "action_create_bill" and state == "purchase")
+                    or (name == "action_reset" and state == "cancel")
+                    or (
+                        name == "action_cancel"
+                        and state in ("draft", "sent", "purchase")
+                        and not locked
+                    )
+                    or (
+                        name == "action_receive"
+                        and state == "purchase"
+                        and not receipt_done
+                        and related.get("receipts", 0) > 0
+                    )
+                    or (
+                        name == "action_create_bill"
+                        and state == "purchase"
+                        and not billed
+                        and billable
+                    )
                     or (name == "action_lock" and state == "purchase" and not locked)
                     or (name == "action_unlock" and state == "purchase" and locked)
                 )
@@ -1303,29 +1769,145 @@ class Application:
             )
         )
 
+    def _action_url(self, env: Env, xml_id: str, app_key: str) -> str | None:
+        ids = env["core.ir_act_window"].search([("xml_id", "=", xml_id)], limit=1)
+        return f"/apps/{app_key}/action/{ids[0]}" if ids else None
+
+    @staticmethod
+    def _tone(rows: list[dict[str, Any]], done_states: tuple[str, ...]) -> str:
+        if not rows:
+            return "muted"
+        return "success" if all(row.get("state") in done_states for row in rows) else "warning"
+
     def _smart_buttons(
         self, env: Env, model_name: str, record_id: int
     ) -> list[dict[str, Any]]:
+        from urllib.parse import quote, urlencode
+
         if model_name == "purchase.order":
             order = env["purchase.order"].read([record_id])
             if not order:
                 return []
-            receipts = env["inventory.picking"].search_count(
-                [("origin", "=", order[0]["name"]), ("picking_type", "=", "in")]
+            name = order[0]["name"]
+            pickings = env["inventory.picking"].read(
+                env["inventory.picking"].search(
+                    [("origin", "=", name), ("picking_type", "=", "in")], order="id"
+                )
             )
-            return [{"key": "receipts", "label": "Receipts", "count": receipts}]
+            bills = env["accounting.move"].read(
+                env["accounting.move"].search(
+                    [
+                        ("origin", "=", name),
+                        ("move_type", "=", "in_invoice"),
+                        ("state", "!=", "cancel"),
+                    ],
+                    order="id",
+                )
+            )
+            buttons: list[dict[str, Any]] = []
+            if pickings:
+                action_url = self._action_url(env, "inventory.action_receipt", "inventory")
+                if action_url is None:
+                    return []
+                buttons.append(
+                    {
+                        "key": "receipts",
+                        "label": "Receipt",
+                        "count": len(pickings),
+                        "tone": self._tone(pickings, ("done",)),
+                        "url": f"{action_url}"
+                        f"?origin={quote(name)}",
+                    }
+                )
+            if bills:
+                action_url = self._action_url(env, "accounting.action_bill", "accounting")
+                if action_url is None:
+                    return []
+                buttons.append(
+                    {
+                        "key": "bills",
+                        "label": "Vendor Bills",
+                        "count": len(bills),
+                        "tone": self._tone(bills, ("posted",)),
+                        "url": f"{action_url}"
+                        f"?origin={quote(name)}",
+                    }
+                )
+            return buttons
         if model_name == "sales.order":
             order = env["sales.order"].read([record_id])
             if not order:
                 return []
-            deliveries = env["inventory.picking"].search_count(
-                [("origin", "=", order[0]["name"]), ("picking_type", "=", "out")]
+            name = order[0]["name"]
+            from ..addons.inventory.services.api import related_pickings
+
+            pickings = env["inventory.picking"].read(
+                related_pickings(
+                    env, origin=name, picking_type="out"
+                )
             )
-            return [{"key": "deliveries", "label": "Deliveries", "count": deliveries}]
+            invoices = env["accounting.move"].read(
+                env["accounting.move"].search(
+                    [
+                        ("origin", "=", name),
+                        ("move_type", "=", "out_invoice"),
+                        ("state", "!=", "cancel"),
+                    ],
+                    order="id",
+                )
+            )
+            buttons = []
+            if pickings:
+                action_url = self._action_url(env, "inventory.action_delivery", "inventory")
+                if action_url is None:
+                    return []
+                buttons.append(
+                    {
+                        "key": "deliveries",
+                        "label": "Delivery",
+                        "count": len(pickings),
+                        "tone": self._tone(pickings, ("done",)),
+                        "url": f"{action_url}"
+                        f"?origin={quote(name)}",
+                    }
+                )
+            if invoices:
+                action_url = self._action_url(env, "accounting.action_invoice", "accounting")
+                if action_url is None:
+                    return []
+                buttons.append(
+                    {
+                        "key": "invoices",
+                        "label": "Invoices",
+                        "count": len(invoices),
+                        "tone": self._tone(invoices, ("posted",)),
+                        "url": f"{action_url}"
+                        f"?origin={quote(name)}",
+                    }
+                )
+            return buttons
+        if model_name == "core.product_template":
+            product = env["core.product_template"].read([record_id])
+            if not product:
+                return []
+            quants = env["inventory.quant"].read(
+                env["inventory.quant"].search([("product_id", "=", record_id)])
+            )
+            on_hand = sum(float(row.get("qty") or 0) for row in quants)
+            action_url = self._action_url(env, "inventory.action_stock_report", "inventory")
+            if action_url is None:
+                return []
+            return [{
+                "key": "on_hand",
+                "label": "On Hand",
+                "count": int(on_hand) if on_hand == int(on_hand) else round(on_hand, 2),
+                "tone": "success" if on_hand > 0 else "muted",
+                "url": f"{action_url}?smart_scope=1&product_id={record_id}",
+            }]
         if model_name != "core.partner":
             return []
-        buttons: list[dict[str, Any]] = []
-        for key, label, target, extra in SMART_BUTTONS:
+        buttons = []
+        for key, label, target, extra, action_xml_id, app_key, relation_field in SMART_BUTTONS:
             if target is None:
                 count = env["core.partner"].search_count(
                     [("parent_id", "=", record_id)]
@@ -1334,7 +1916,25 @@ class Application:
                 if target not in env or "partner_id" not in env[target]._fields:
                     continue
                 count = env[target].search_count([("partner_id", "=", record_id), *extra])
-            buttons.append({"key": key, "label": label, "count": count})
+            action_url = self._action_url(env, action_xml_id, app_key)
+            if action_url is None:
+                continue
+            query: dict[str, str] = {
+                "smart_scope": "1",
+                relation_field: str(record_id),
+            }
+            if key == "invoiced":
+                query["move_type"] = "out_invoice,out_refund"
+            elif key == "vendor_bills":
+                query["move_type"] = "in_invoice,in_refund"
+            buttons.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "count": count,
+                    "url": f"{action_url}?{urlencode(query)}",
+                }
+            )
         return buttons
 
     def _form_specs(self, env: Env, model, arch, values) -> list[dict[str, Any]]:
@@ -1365,18 +1965,29 @@ class Application:
         env = self._env(request)
         action = self._resolve_action(env, action_id)
         state = self._require_state(request)
-        try:
-            result = object_actions.invoke(env, action["res_model"], name, record_id)
-            self.auth.add_flash(state["token"], result.get("message", "Action completed."))
-        except (ValidationError, AccessError, ConflictError) as exc:
-            self.auth.add_flash(state["token"], str(exc), "danger")
         target = self._back_to_record(
             app_key,
             action_id,
             record_id,
             request.form.get("menu", type=int),
         )
+        try:
+            result = object_actions.invoke(env, action["res_model"], name, record_id)
+            self.auth.add_flash(state["token"], result.get("message", "Action completed."))
+            # A receipt or bill changes the order's derived quantities. Deliver
+            # the outbox now so the redirect already shows the new smart buttons
+            # and received quantities, instead of waiting for the worker tick.
+            self._drain_outbox()
+            if result.get("url"):
+                target = str(result["url"])
+        except (ValidationError, AccessError, ConflictError) as exc:
+            self.auth.add_flash(state["token"], str(exc), "danger")
         return redirect(target)
+
+    def _drain_outbox(self) -> None:
+        from ..services.events import Worker
+
+        Worker(self.db, self.registry).process_outbox()
 
     def on_object_report(
         self, request: Request, app_key: str, action_id: int, record_id: int, name: str
@@ -1451,10 +2062,14 @@ class Application:
                 action_id,
                 q=str(params.get("q") or ""),
                 filter_name=str(params.get("filter") or ""),
+                search_field=str(params.get("search_field") or ""),
                 offset=self._int_param(params, "offset", default=0),
                 menu_id=self._optional_int(params.get("menu")),
                 view=str(params.get("view") or ""),
                 group_by=str(params.get("group_by") or ""),
+                origin=str(params.get("origin") or ""),
+                smart_scope=str(params.get("smart_scope") or "") == "1",
+                related_filters=self._related_filter_args(params),
             )
         if method == "view.form":
             app_key = str(params.get("app") or "")
@@ -1474,6 +2089,45 @@ class Application:
             if not isinstance(values, dict):
                 raise ValidationError("values must be an object")
             saved_id = self._save_payload(env, action_id, record_id, values)
+            created = record_id is None
+            requested = str(params.get("object_action") or "").strip()
+            report_name = str(params.get("print_report") or "").strip()
+            if requested:
+                # A new document saves first, then the clicked header button
+                # runs, mirroring Odoo's save-and-act behaviour.
+                try:
+                    result = object_actions.invoke(
+                        env,
+                        self._resolve_action(env, action_id)["res_model"],
+                        requested,
+                        saved_id,
+                    )
+                except (ValidationError, AccessError, ConflictError) as exc:
+                    # The record is already committed, exactly as the server
+                    # form does; show the error on the saved record instead of
+                    # leaving the user on a blank form that would duplicate it.
+                    data = self._form_payload(
+                        env,
+                        app_key,
+                        action_id,
+                        saved_id,
+                        menu_id=self._optional_int(params.get("menu")),
+                    )
+                    data["ok"] = False
+                    data["message"] = str(exc)
+                    return data
+                self._drain_outbox()
+                data = self._form_payload(
+                    env,
+                    app_key,
+                    action_id,
+                    saved_id,
+                    menu_id=self._optional_int(params.get("menu")),
+                )
+                data.update(result)
+                data.setdefault("ok", True)
+                data.setdefault("message", "Action completed.")
+                return data
             data = self._form_payload(
                 env,
                 app_key,
@@ -1483,7 +2137,10 @@ class Application:
             )
             data["ok"] = True
             data["id"] = saved_id
-            data["message"] = "Record created." if record_id is None else "Record saved."
+            data["message"] = "Record created." if created else "Record saved."
+            if report_name:
+                data["url"] = f"{data['record_url']}/report/{report_name}"
+                data["message"] = "Record created." if created else "Record saved."
             return data
         if method == "inventory.scan":
             from ..addons.inventory.services.procurement import scan
@@ -1502,6 +2159,7 @@ class Application:
             record_id = self._int_param(params, "id")
             name = str(params.get("name") or "")
             result = object_actions.invoke(env, action["res_model"], name, record_id)
+            self._drain_outbox()
             app_key = str(params.get("app") or "")
             data = self._form_payload(
                 env,
@@ -1554,6 +2212,19 @@ class Application:
             return int(value)
         except (TypeError, ValueError) as exc:
             raise ValidationError(f"expected an integer, got {value!r}") from exc
+
+    def _related_filter_args(self, params: Any) -> dict[str, int | str]:
+        filters: dict[str, int | str] = {}
+        for field_name in ("partner_id", "parent_id", "product_id"):
+            record_id = self._optional_int(params.get(field_name))
+            if record_id is not None:
+                if record_id <= 0:
+                    raise ValidationError(f"{field_name} must be a positive integer")
+                filters[field_name] = record_id
+        move_type = params.get("move_type")
+        if move_type:
+            filters["move_type"] = str(move_type)
+        return filters
 
     def _int_param(self, params: dict[str, Any], name: str, *, default: int | None = None) -> int:
         value = self._optional_int(params.get(name))

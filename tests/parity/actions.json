@@ -646,7 +646,7 @@
       "xml_id": "base.action_product_template",
       "name": "Products",
       "model": "core.product_template",
-      "view_mode": "list,form,search",
+      "view_mode": "kanban,list,form,search",
       "domain": "[]",
       "path": "products"
     },

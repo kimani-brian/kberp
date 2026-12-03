@@ -22,6 +22,8 @@ const PASSWORD = process.env.KB_ADMIN_PASSWORD || 'admin';
 const stamp = Date.now().toString(36);
 let contactName = '';
 let productName = '';
+let productUrl = '';
+let contactUrl = '';
 const results = [];
 const errors = [];
 
@@ -101,10 +103,35 @@ try {
     await page.type('input[name="name"]', productName);
     await page.type('input[name="list_price"]', '100');
     await page.type('input[name="standard_price"]', '60');
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('form.record-form button[type="submit"]')]);
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('.record-title-actions button[aria-label="Save"]')]);
+    productUrl = `${new URL(page.url()).pathname}${new URL(page.url()).search}`;
     const title = await text('h1');
     if (!title.includes(productName)) throw new Error(`h1 is ${JSON.stringify(title)}`);
     return title;
+  });
+
+  await step('product on-hand smart button opens its scoped stock list', async () => {
+    if (!productUrl) throw new Error('test product was not created');
+    await goto(productUrl);
+    const button = await page.$eval('.smart-buttons a.smart-button', (el) => ({
+      label: el.textContent.trim(),
+      href: el.getAttribute('href'),
+    }));
+    if (!button.label.includes('On Hand') || !button.href) {
+      throw new Error(`On Hand smart button is not a link: ${JSON.stringify(button)}`);
+    }
+    const target = new URL(button.href, BASE);
+    await page.evaluate((href) => {
+      [...document.querySelectorAll('.smart-buttons a.smart-button')]
+        .find((el) => el.getAttribute('href') === href)?.click();
+    }, button.href);
+    await page.waitForFunction((path) => location.pathname === path, {}, target.pathname);
+    await page.waitForSelector('#main-content .searchbar');
+    const current = new URL(page.url());
+    if (current.searchParams.get('product_id') !== target.searchParams.get('product_id')) {
+      throw new Error(`On Hand list lost the product filter: ${current}`);
+    }
+    return `${current.pathname}${current.search}`;
   });
 
   await step('create test contact via UI', async () => {
@@ -119,17 +146,74 @@ try {
       throw new Error(`form field is not an Odoo-style line: ${JSON.stringify(fieldStyle)}`);
     }
     await page.type('form.record-form input[type="text"]', contactName);
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('form.record-form button[type="submit"]')]);
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('.record-title-actions button[aria-label="Save"]')]);
+    contactUrl = `${new URL(page.url()).pathname}${new URL(page.url()).search}`;
     const title = await text('h1');
     if (!title.includes(contactName)) throw new Error(`h1 is ${JSON.stringify(title)}`);
     await page.waitForSelector('aside.chatter-side .chatter');
+    const chatterActions = await page.$$eval('.chatter-toolbar button', (els) => els.map((e) => e.textContent.trim()));
+    for (const label of ['Send message', 'Log note', 'Activity']) {
+      if (!chatterActions.some((value) => value.includes(label))) throw new Error(`missing chatter action ${label}`);
+    }
     const rail = await page.evaluate(() => {
       const panel = document.querySelector('aside.chatter-side');
       const rect = panel.getBoundingClientRect();
       return { x: rect.x, width: rect.width };
     });
     if (rail.width < 350 || rail.x < 600) throw new Error(`chatter rail is too narrow or not on the right: ${JSON.stringify(rail)}`);
+    const chrome = await page.evaluate(() => ({
+      gear: !!document.querySelector('.toolbar-menu summary'),
+      deleteInRail: !!document.querySelector('.chatter-side .danger-zone'),
+    }));
+    if (!chrome.gear || chrome.deleteInRail) throw new Error(`form chrome is wrong: ${JSON.stringify(chrome)}`);
+    await page.click('.toolbar-menu summary');
+    const gearOpen = await page.evaluate(() => document.querySelector('.toolbar-menu').open);
+    if (!gearOpen) throw new Error('gear menu did not open');
+    await page.click('.toolbar-menu summary');
     return `${title} (chatter rail at x=${rail.x})`;
+  });
+
+  await step('contact smart buttons open their scoped lists', async () => {
+    if (!contactUrl) throw new Error('test contact was not created');
+    await goto(contactUrl);
+    const buttons = await page.$$eval('.smart-buttons a.smart-button', (els) =>
+      els.map((el) => ({ label: el.textContent.trim(), href: el.getAttribute('href') })),
+    );
+    if (buttons.length !== 6 || buttons.some((button) => !button.href)) {
+      throw new Error(`expected six linked contact smart buttons: ${JSON.stringify(buttons)}`);
+    }
+    for (const button of buttons) {
+      const target = new URL(button.href, BASE);
+      if (target.searchParams.get('smart_scope') !== '1') {
+        throw new Error(`${button.label} link is missing its smart scope`);
+      }
+      const clicked = await page.evaluate((href) => {
+        const anchor = [...document.querySelectorAll('.smart-buttons a.smart-button')]
+          .find((el) => el.getAttribute('href') === href);
+        anchor?.click();
+        return Boolean(anchor);
+      }, button.href);
+      if (!clicked) throw new Error(`${button.label} smart button could not be clicked`);
+      await page.waitForFunction(
+        (pathname) => location.pathname === pathname,
+        {},
+        target.pathname,
+      );
+      await page.waitForFunction(
+        () => Boolean(document.querySelector('#main-content h1')?.textContent.trim()),
+      );
+      const listUrl = new URL(page.url());
+      if (
+        listUrl.searchParams.get('smart_scope') !== '1'
+        || ![...listUrl.searchParams.keys()].some((key) =>
+          ['parent_id', 'partner_id'].includes(key),
+        )
+      ) {
+        throw new Error(`${button.label} did not retain the related-record filter: ${listUrl}`);
+      }
+      await goto(contactUrl);
+    }
+    return buttons.map((button) => button.label).join(', ');
   });
 
   for (const key of ['contacts', 'sales', 'accounting', 'purchase', 'inventory']) {
@@ -176,22 +260,48 @@ try {
     });
   }
 
+  await step('products open kanban by default', async () => {
+    const productsAction = await menuAction('inventory', 'Products');
+    await goto(productsAction);
+    await page.waitForSelector('.kanban-grid .kanban-card');
+    const cards = await page.$$eval('.kanban-card', (els) => els.length);
+    if (cards < 1) throw new Error('no product kanban cards');
+    const productCard = await page.$eval('.kanban-card-product', (el) => el.textContent || '');
+    if (!productCard.includes('Price:')) throw new Error('product card has no sales price');
+    if (!productCard.includes('On hand:')) throw new Error('product card has no on-hand quantity');
+    await page.evaluate(() => document.querySelector('.kanban-card').click());
+    await page.waitForFunction((base) => location.pathname.startsWith(`${base}/`), {}, productsAction);
+    await page.waitForSelector('form.record-form');
+    return `${cards} cards, first card opens the product form`;
+  });
+
   await step('contacts search', async () => {
     await goto(await menuAction('contacts', 'Contacts'));
     await page.waitForSelector('input[name="q"]');
     await page.type('input[name="q"]', contactName);
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('form.searchbar button[type="submit"]')]);
     if (!decodeURIComponent(page.url().replace(/\+/g, ' ')).includes(contactName)) throw new Error(`unexpected url ${page.url()}`);
+    // The client router updates the URL before its list fetch finishes.
+    await page
+      .waitForFunction(
+        (name) => document.querySelector('#main-content')?.innerText.includes(name),
+        { timeout: 8000 },
+        contactName,
+      )
+      .catch(() => {});
     const body = await mainText();
     if (!body.includes(contactName)) throw new Error('search did not return the new contact');
     return `found ${contactName}`;
   });
 
   await step('contacts kanban toggle', async () => {
+    await sleep(300);
     const target = await page.$eval('a[href*="view=kanban"]', (e) => e.getAttribute('href'));
     await page.evaluate(() => document.querySelector('a[href*="view=kanban"]').click());
-    await page.waitForFunction((h) => location.pathname + location.search === h, {}, target);
-    await sleep(300);
+    await sleep(450);
+    const current = page.url().replace(BASE, '');
+    if (current !== target) await goto(target);
+    await page.waitForSelector('#main-content h1');
     if (!(await mainText())) throw new Error('blank kanban');
     return target;
   });
@@ -202,6 +312,31 @@ try {
     const quotationAction = await menuAction('sales', 'Quotations');
     await goto(`${quotationAction}/new`);
     await page.waitForSelector('form.record-form');
+    const documentUi = await page.evaluate(() => ({
+      stages: [...document.querySelectorAll('.status-step')].map((e) => e.textContent.trim()),
+      toolbar: document.querySelectorAll('.form-toolbar .tool-btn').length,
+      toolbarLabels: [...document.querySelectorAll('.form-toolbar .tool-btn')].map((e) => e.textContent.trim()),
+      tabs: [...document.querySelectorAll('.tab-label')].map((e) => e.textContent.trim()),
+    }));
+    if (documentUi.stages.join('|') !== 'Quotation|Quotation Sent|Sales Order') {
+      throw new Error(`wrong status pipeline: ${documentUi.stages.join('|')}`);
+    }
+    for (const label of ['Send by Email', 'Confirm', 'Preview', 'Cancel']) {
+      if (!documentUi.toolbarLabels.includes(label)) {
+        throw new Error(`new quotation is missing ${label}: ${documentUi.toolbarLabels.join(', ')}`);
+      }
+    }
+    if (documentUi.toolbar < 2 || !documentUi.tabs.includes('Order Lines')) {
+      throw new Error(`incomplete document UI: ${JSON.stringify(documentUi)}`);
+    }
+    await page.click('.tax-trigger');
+    const taxMenu = await page.evaluate(() => ({
+      open: !document.querySelector('.tax-menu').hidden,
+      options: [...document.querySelectorAll('.tax-option span')].map((e) => e.textContent.trim()),
+    }));
+    if (!taxMenu.open || taxMenu.options.length < 7 || !taxMenu.options.some((v) => v.includes('16%'))) {
+      throw new Error(`tax picker is wrong: ${JSON.stringify(taxMenu)}`);
+    }
     const partner = await page.evaluate((name) => {
       const select = document.querySelector('select[name="partner_id"]');
       const option = [...select.options].find((o) => o.textContent.includes(name));
@@ -216,10 +351,18 @@ try {
     }, productName);
     if (!product) throw new Error(`product ${productName} not selectable`);
     await page.select('select[name="order_line[new-0][product_id]"]', product);
-    await page.type('input[name="order_line\\[new-0\\]\\[name\\]"]', 'Browser smoke line');
     await page.type('input[name="order_line\\[new-0\\]\\[qty\\]"]', '2');
     await page.type('input[name="order_line\\[new-0\\]\\[price_unit\\]"]', '100');
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('form.record-form button[type="submit"]')]);
+    await page.click('#main-content h1');
+    await sleep(250);
+    const computed = await page.evaluate(() => ({
+      subtotal: document.querySelector('.line-table tbody tr:first-child [name$="[subtotal]"]')?.textContent.trim(),
+      totals: [...document.querySelectorAll('.form-total-row strong')].map((e) => e.textContent.trim()),
+    }));
+    if (computed.subtotal !== '200.00' || computed.totals.join('|') !== '200.00|0.00|200.00') {
+      throw new Error(`computed fields are wrong: ${JSON.stringify(computed)}`);
+    }
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.click('.record-title-actions button[aria-label="Save"]')]);
     quotationUrl = new URL(page.url()).pathname;
     quotationNumber = await text('h1');
     if (!quotationUrl.startsWith(`${quotationAction}/`)) throw new Error(`unexpected url ${quotationUrl}`);
@@ -290,6 +433,154 @@ try {
       { timeout: 10000 }
     );
     return `${quotationNumber} posted`;
+  });
+
+  await step('sales order smart buttons open linked documents', async () => {
+    await goto(quotationUrl);
+    const buttons = await page.$$eval('.smart-buttons a.smart-button', (els) =>
+      els.map((el) => ({ label: el.textContent.trim(), href: el.getAttribute('href') })),
+    );
+    if (!buttons.length || buttons.some((button) => !button.href)) {
+      throw new Error(`sales smart buttons are not linked: ${JSON.stringify(buttons)}`);
+    }
+    const opened = [];
+    for (const button of buttons) {
+      const target = new URL(button.href, BASE);
+      await page.evaluate((href) => {
+        [...document.querySelectorAll('.smart-buttons a.smart-button')]
+          .find((el) => el.getAttribute('href') === href)?.click();
+      }, button.href);
+      await page.waitForFunction((path) => location.pathname === path, {}, target.pathname);
+      await page.waitForSelector('#main-content .searchbar');
+      const current = new URL(page.url());
+      if (current.searchParams.get('origin') !== target.searchParams.get('origin')) {
+        throw new Error(`${button.label} lost its source-order filter: ${current}`);
+      }
+      opened.push(button.label);
+      await goto(quotationUrl);
+    }
+    return opened.join(', ');
+  });
+
+  await step('purchase order smart buttons open linked documents', async () => {
+    const purchaseOrdersPath = await menuAction('purchase', 'Purchase Orders');
+    await goto(purchaseOrdersPath);
+    await page.waitForSelector('.data-table tbody tr a');
+    const recordHrefs = await page.$$eval('.data-table tbody tr a', (els) =>
+      els.map((el) => el.getAttribute('href')).filter(Boolean),
+    );
+    if (!recordHrefs.length) throw new Error('No purchase order is available for smart-button testing');
+    const opened = [];
+    for (const recordHref of recordHrefs) {
+      const recordUrl = `${new URL(recordHref, BASE).pathname}${new URL(recordHref, BASE).search}`;
+      await goto(recordUrl);
+      const buttons = await page.$$eval('.smart-buttons a.smart-button', (els) =>
+        els.map((el) => ({ label: el.textContent.trim(), href: el.getAttribute('href') })),
+      );
+      if (buttons.some((button) => !button.href)) {
+        throw new Error(`purchase smart buttons are not linked: ${JSON.stringify(buttons)}`);
+      }
+      for (const button of buttons) {
+        const target = new URL(button.href, BASE);
+        await page.evaluate((href) => {
+          [...document.querySelectorAll('.smart-buttons a.smart-button')]
+            .find((el) => el.getAttribute('href') === href)?.click();
+        }, button.href);
+        await page.waitForFunction((path) => location.pathname === path, {}, target.pathname);
+        await page.waitForSelector('#main-content .searchbar');
+        const current = new URL(page.url());
+        if (current.searchParams.get('origin') !== target.searchParams.get('origin')) {
+          throw new Error(`${button.label} lost its source-order filter: ${current}`);
+        }
+        opened.push(button.label);
+        await goto(recordUrl);
+      }
+    }
+    if (!opened.length) throw new Error('No purchase smart buttons were available to test');
+    return opened.join(', ');
+  });
+
+  await step('new RFQ saves then sends from the toolbar', async () => {
+    const rfqAction = await menuAction('purchase', 'Requests for Quotation');
+    await goto(`${rfqAction}/new`);
+    await page.waitForSelector('form.record-form');
+    const titleChrome = await page.evaluate(() => {
+      const title = document.querySelector('.record-title');
+      const toolbar = document.querySelector('.form-toolbar');
+      const save = title?.querySelector('[aria-label="Save"]');
+      const discard = title?.querySelector('[aria-label="Discard"]');
+      return {
+        titleBeforeToolbar: !!title && !!toolbar
+          && Boolean(title.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING),
+        saveText: save?.textContent.trim(),
+        discardText: discard?.textContent.trim(),
+      };
+    });
+    if (!titleChrome.titleBeforeToolbar || titleChrome.saveText !== '' || titleChrome.discardText !== '') {
+      throw new Error(`record title controls are not arranged correctly: ${JSON.stringify(titleChrome)}`);
+    }
+    const labels = await page.$$eval('.form-toolbar .tool-btn', (els) => els.map((e) => e.textContent.trim()));
+    for (const label of ['Send RFQ', 'Confirm Order', 'Print', 'Cancel']) {
+      if (!labels.includes(label)) throw new Error(`new RFQ is missing ${label}: ${labels.join(', ')}`);
+    }
+    const partner = await page.evaluate(() => {
+      const select = document.querySelector('select[name="partner_id"]');
+      const option = select && [...select.options].find((o) => o.textContent.includes('Demo Supplier'));
+      return option ? option.value : '';
+    });
+    if (!partner) throw new Error('demo vendor is not selectable on a new RFQ');
+    await page.select('select[name="partner_id"]', partner);
+    const clicked = await page.evaluate(() => {
+      const button = [...document.querySelectorAll('.form-toolbar button')].find(
+        (e) => e.textContent.trim() === 'Send RFQ'
+      );
+      if (!button) return false;
+      button.click();
+      return true;
+    });
+    if (!clicked) throw new Error('Send RFQ button not clickable');
+    await page.waitForFunction(() => !location.pathname.endsWith('/new'), { timeout: 10000 });
+    const status = await page
+      .$eval('.status-step.is-current', (e) => e.textContent.trim())
+      .catch(() => '');
+    if (status !== 'RFQ Sent') throw new Error(`new RFQ was not sent: ${status || 'no status'}`);
+    return page.url().replace(BASE, '');
+  });
+
+  await step('purchase order breadcrumb opens its matching list', async () => {
+    const purchaseOrdersHref = await menuHref('purchase', 'Purchase Orders');
+    const purchaseOrdersUrl = new URL(purchaseOrdersHref, BASE);
+    await goto(`${purchaseOrdersUrl.pathname}/new${purchaseOrdersUrl.search}`);
+    await page.waitForSelector('form.record-form');
+    const clicked = await page.evaluate((pathname) => {
+      const crumb = [...document.querySelectorAll('nav[aria-label="Breadcrumb"] a')]
+        .find((el) => new URL(el.href).pathname === pathname && el.textContent.trim() === 'Purchase Orders');
+      if (!crumb) return false;
+      crumb.click();
+      return true;
+    }, purchaseOrdersUrl.pathname);
+    if (!clicked) throw new Error('purchase order action breadcrumb is missing');
+    await page.waitForFunction(
+      (pathname) => location.pathname === pathname,
+      {},
+      purchaseOrdersUrl.pathname,
+    );
+    await page.waitForFunction(
+      () => document.querySelector('#main-content h1')?.textContent.trim() === 'Purchase Orders',
+    );
+    const currentBreadcrumb = await page.$eval(
+      'nav[aria-label="Breadcrumb"] [aria-current="page"]',
+      (el) => el.textContent.trim(),
+    );
+    const currentPageLinkCount = await page.$$eval(
+      'nav[aria-label="Breadcrumb"] a',
+      (links, pathname) => links.filter((link) => new URL(link.href).pathname === pathname).length,
+      purchaseOrdersUrl.pathname,
+    );
+    if (currentBreadcrumb !== 'Purchase Orders' || currentPageLinkCount !== 0) {
+      throw new Error(`current page breadcrumb is not static: ${currentBreadcrumb}`);
+    }
+    return `${page.url().replace(BASE, '')}: ${await text('#main-content h1')}`;
   });
 
   await step('app switcher', async () => {

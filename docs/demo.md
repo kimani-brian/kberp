@@ -46,12 +46,16 @@ if it already exists, `kberp demo` returns without writing.
 2. **Contacts** — search for `Acme`, switch between list and kanban, and open
    the record. The smart buttons reach quotations, invoices and stock.
 3. **Sales** — open the draft quotation, then the confirmed order. The invoice
-   is paid and the delivery is reserved. Try *Create Invoice* on the confirmed
-   order to see the guard against double invoicing.
+   is paid and the delivery is reserved. Confirmation creates a delivery for
+   goods; reserving stock does not change on-hand quantity. Validating the
+   delivery deducts the shipped quantity, while service lines create no stock
+   transfer. Try *Create Invoice* on the confirmed order to see the guard
+   against double invoicing.
 4. **Purchase** — open the RFQ, then the confirmed order. The receipt is done
    and the bill is posted but unpaid, so payables show a balance.
-5. **Inventory** — the receipt put ten pallets in stock. Open *Stock on Hand*
-   and the move history for the pallet.
+5. **Inventory** — the receipt put ten pallets in stock. Product kanban cards
+   show sales price in the company currency and on-hand quantity in the product
+   unit of measure. Open *Stock on Hand* and the move history for the pallet.
 6. **Accounting** — open the customer invoice and its payment, then the vendor
    bill. The trial balance and P&L reconcile with the posted documents.
 

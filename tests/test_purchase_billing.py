@@ -155,11 +155,22 @@ def test_locked_order_rejects_writes_but_unlock_restores(env):
     assert env["purchase.order"].read([order_id])[0]["reference"] == "changed"
 
 
-def test_three_way_match_columns_and_buttons_render(admin: Client, env):
+def test_three_way_match_columns_and_buttons_render(app: Application, admin: Client, env):
+    from urllib.parse import quote
+
     order_id = _confirmed(env)
+    with app.db.transaction():
+        _receive(env, order_id, 40)
+    invoke(env, "purchase.order", "action_create_bill", order_id)
+    name = env["purchase.order"].read([order_id])[0]["name"]
     aid = action_id(env, RFQ)
     form = admin.get(f"/apps/purchase/action/{aid}/{order_id}").get_data(as_text=True)
+    assert "Quantity" in form
+    assert "Amount" in form
     assert "Received" in form
-    assert "Billed" in form
+    assert "Confirmation Date" in form
     assert "Create Bill" in form
+    assert "Receive Products" in form
     assert "Lock" in form
+    assert "Vendor Bills" in form
+    assert f"origin={quote(name)}" in form

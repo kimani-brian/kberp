@@ -3,8 +3,8 @@
 
 {% block main_class %}page{% endblock %}
 
-{% macro list_url(base_url, q, filter_name, menu_id, view, group_by, offset=None) -%}
-{{ base_url }}?{% if q %}q={{ q | urlencode }}&{% endif %}{% if filter_name %}filter={{ filter_name | urlencode }}&{% endif %}{% if menu_id %}menu={{ menu_id }}&{% endif %}{% if view == "kanban" %}view=kanban&{% endif %}{% if group_by %}group_by={{ group_by | urlencode }}&{% endif %}{% if offset %}offset={{ offset }}{% endif %}
+{% macro list_url(base_url, q, filter_name, menu_id, view, group_by, offset=None, origin="", related_filters={}, smart_scope=False, search_field="") -%}
+{{ base_url }}?{% if q %}q={{ q | urlencode }}&{% endif %}{% if filter_name %}filter={{ filter_name | urlencode }}&{% endif %}{% if menu_id %}menu={{ menu_id }}&{% endif %}{% if view == "kanban" %}view=kanban&{% endif %}{% if group_by %}group_by={{ group_by | urlencode }}&{% endif %}{% if search_field %}search_field={{ search_field | urlencode }}&{% endif %}{% if origin %}origin={{ origin | urlencode }}&{% endif %}{% if smart_scope %}smart_scope=1&{% endif %}{% for key, value in related_filters.items() %}{{ key }}={{ value | urlencode }}&{% endfor %}{% if offset %}offset={{ offset }}{% endif %}
 {%- endmacro %}
 
 {% macro record_table(records, spec, base_url, menu_id) -%}
@@ -51,32 +51,40 @@
 </div>
 {%- endmacro %}
 
-{% macro kanban_cards(records, kanban, base_url, menu_id) -%}
-<div class="kanban-grid">
+{% macro kanban_cards(records, kanban, base_url, menu_id, product_cards=false) -%}
+<div class="kanban-grid{{ ' kanban-grid-products' if product_cards else '' }}">
   {% for record in records %}
-    <a class="kanban-card" href="{{ base_url }}/{{ record.id }}{{ '?menu=' ~ menu_id if menu_id else '' }}">
-      <span class="kanban-avatar" aria-hidden="true">{{ (record["name"] or "?")[:1] | upper }}</span>
-      {% for field in kanban.fields %}
-        {% set value = record[field.name] %}
-        {% if field.name == "name" %}
-          <h3 class="kanban-name">{{ value or "(no name)" }}</h3>
-        {% elif field.name == "parent_id" and value %}
-          <span class="kanban-parent">{{ value.name }}</span>
-        {% elif field.name == "tag_ids" and value %}
-          <span class="kanban-tags">
-            {% for tag in value %}<span class="kanban-tag">{{ tag.name }}</span>{% endfor %}
+    <a class="kanban-card{{ ' kanban-card-product' if product_cards else '' }}" href="{{ base_url }}/{{ record.id }}{{ '?menu=' ~ menu_id if menu_id else '' }}">
+      {% if product_cards %}
+        <span class="kanban-product-favorite" aria-hidden="true">☆</span>
+        <h3 class="kanban-name">{{ record["name"] or "(no name)" }}</h3>
+        {% set stats = record["statistics"] or {} %}
+        {% if stats.price_label %}<span class="kanban-product-line">{{ stats.price_label }}</span>{% endif %}
+        {% if stats.on_hand_label %}<span class="kanban-product-line">{{ stats.on_hand_label }}</span>{% endif %}
+      {% else %}
+        <span class="kanban-avatar" aria-hidden="true">{{ (record["name"] or "?")[:1] | upper }}</span>
+        {% for field in kanban.fields %}
+          {% set value = record[field.name] %}
+          {% if field.name == "name" %}
+            <h3 class="kanban-name">{{ value or "(no name)" }}</h3>
+          {% elif field.name == "parent_id" and value %}
+            <span class="kanban-parent">{{ value.name }}</span>
+          {% elif field.name == "tag_ids" and value %}
+            <span class="kanban-tags">
+              {% for tag in value %}<span class="kanban-tag">{{ tag.name }}</span>{% endfor %}
+            </span>
+          {% elif value and field.name not in ("name", "parent_id", "tag_ids") %}
+            <span class="kanban-line">{{ value | fmt(field.type) }}</span>
+          {% endif %}
+        {% endfor %}
+        {% set stats = record["statistics"] or {} %}
+        {% if stats.addresses or stats.bank_accounts %}
+          <span class="kanban-stats">
+            {% if stats.addresses %}{{ stats.addresses }} address{{ "" if stats.addresses == 1 else "es" }}{% endif %}
+            {% if stats.addresses and stats.bank_accounts %}<span aria-hidden="true">·</span>{% endif %}
+            {% if stats.bank_accounts %}{{ stats.bank_accounts }} bank{% endif %}
           </span>
-        {% elif value and field.name not in ("name", "parent_id", "tag_ids") %}
-          <span class="kanban-line">{{ value | fmt(field.type) }}</span>
         {% endif %}
-      {% endfor %}
-      {% set stats = record["statistics"] or {} %}
-      {% if stats.addresses or stats.bank_accounts %}
-        <span class="kanban-stats">
-          {% if stats.addresses %}{{ stats.addresses }} address{{ "" if stats.addresses == 1 else "es" }}{% endif %}
-          {% if stats.addresses and stats.bank_accounts %}<span aria-hidden="true">·</span>{% endif %}
-          {% if stats.bank_accounts %}{{ stats.bank_accounts }} bank{% endif %}
-        </span>
       {% endif %}
     </a>
   {% endfor %}
@@ -91,23 +99,23 @@
 <nav class="breadcrumbs" aria-label="Breadcrumb">
   {% for crumb in breadcrumbs %}
     {% if crumb.url %}<a href="{{ crumb.url }}">{{ crumb.name }}</a>
-    {% else %}<span aria-current="page">{{ crumb.name }}</span>{% endif %}
+    {% else %}<span{% if crumb.current %} aria-current="page"{% endif %}>{{ crumb.name }}</span>{% endif %}
     {% if not loop.last %}<span class="crumb-sep">/</span>{% endif %}
   {% endfor %}
 </nav>
 
 <header class="page-head">
   <div>
-    <h1>{{ spec.string }}</h1>
+    <h1>{{ action.name }}</h1>
     <p class="muted">{{ total }} record{{ "" if total == 1 else "s" }}</p>
   </div>
   <div class="page-actions">
     {% if kanban %}
       <div class="view-toggle" role="group" aria-label="View">
         <a class="btn btn-sm {{ 'btn-primary' if view == 'list' else '' }}"
-           href="{{ list_url(base_url, q, selected_filter, menu_id, 'list', selected_group) }}">List</a>
+           href="{{ list_url(base_url, q, selected_filter, menu_id, 'list', selected_group, origin=origin, related_filters=related_filters, smart_scope=smart_scope, search_field=search_field) }}">List</a>
         <a class="btn btn-sm {{ 'btn-primary' if view == 'kanban' else '' }}"
-           href="{{ list_url(base_url, q, selected_filter, menu_id, 'kanban', selected_group) }}">Kanban</a>
+           href="{{ list_url(base_url, q, selected_filter, menu_id, 'kanban', selected_group, origin=origin, related_filters=related_filters, smart_scope=smart_scope, search_field=search_field) }}">Kanban</a>
       </div>
     {% endif %}
     {% if spec.can_create %}
@@ -122,37 +130,76 @@
   {% if menu_id %}<input type="hidden" name="menu" value="{{ menu_id }}">{% endif %}
   {% if view == "kanban" %}<input type="hidden" name="view" value="kanban">{% endif %}
   {% if selected_group %}<input type="hidden" name="group_by" value="{{ selected_group }}">{% endif %}
-  <label class="search-input">
-    {{ icon("search", 16) }}
-    <input class="input" type="search" name="q" value="{{ q }}"
-           placeholder="Search {{ spec.string | lower }}…" aria-label="Search">
-  </label>
   {% if selected_filter %}<input type="hidden" name="filter" value="{{ selected_filter }}">{% endif %}
-  <button class="btn" type="submit">Search</button>
+  {% if origin %}<input type="hidden" name="origin" value="{{ origin }}">{% endif %}
+  {% if smart_scope %}<input type="hidden" name="smart_scope" value="1">{% endif %}
+  {% for key, value in related_filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+  <div class="search-query">
+    <select class="input search-field" name="search_field" aria-label="Search field">
+      <option value="">All searchable fields</option>
+      {% for field in search.search_fields %}
+        <option value="{{ field.name }}"{% if field.name == search_field %} selected{% endif %}>{{ field.label }}</option>
+      {% endfor %}
+    </select>
+    <label class="search-input">
+      {{ icon("search", 16) }}
+      <input class="input" type="search" name="q" value="{{ q }}"
+             placeholder="Search {{ action.name | lower }}…" aria-label="Search">
+    </label>
+    {% if selected_filters or selected_group or origin or q or search_field %}
+      <div class="filter-chips">
+        {% for flt in search.filters %}
+          {% if flt.name in selected_filters %}
+            {% set next_filters = selected_filters | reject("equalto", flt.name) | list %}
+            <a class="chip chip-active"
+               href="{{ list_url(base_url, q, next_filters | join(','), menu_id, view, selected_group, origin=origin, related_filters=related_filters, smart_scope=smart_scope, search_field=search_field) }}">{{ flt.label }} ×</a>
+          {% endif %}
+        {% endfor %}
+        {% if selected_group %}
+          {% for group in search.group_bys %}
+            {% if group.name == selected_group %}<a class="chip chip-active" href="{{ list_url(base_url, q, selected_filter, menu_id, view, '', origin=origin, related_filters=related_filters, smart_scope=smart_scope, search_field=search_field) }}">Group: {{ group.label }} ×</a>{% endif %}
+          {% endfor %}
+        {% endif %}
+        {% if origin %}<span class="chip chip-active" title="Linked documents">Source: {{ origin }}</span>{% endif %}
+        <a class="chip chip-clear"
+           href="{{ list_url(base_url, '', '', menu_id, view, selected_group, origin=origin, related_filters=related_filters, smart_scope=smart_scope) }}">Clear search</a>
+      </div>
+    {% endif %}
+  </div>
+  <button class="btn search-submit" type="submit" aria-label="Search" title="Search">{{ icon("search", 16) }}</button>
   {% if search.filters %}
-    <div class="filter-chips">
+    <details class="search-menu">
+      <summary>Filters{% if selected_filters %}<span class="search-menu-count">{{ selected_filters | length }}</span>{% endif %}</summary>
+      <div class="search-menu-panel">
       {% for flt in search.filters %}
-        <a class="chip {{ 'chip-active' if flt.name == selected_filter else '' }}"
-           href="{{ list_url(base_url, q, flt.name, menu_id, view, selected_group) }}">
-          {{ flt.label }}
+        {% set active = flt.name in selected_filters %}
+        {% set next_filters = selected_filters | reject("equalto", flt.name) | list if active else selected_filters + [flt.name] %}
+        <a class="search-menu-option{{ ' search-menu-option-active' if active else '' }}"
+           href="{{ list_url(base_url, q, next_filters | join(','), menu_id, view, selected_group, origin=origin, related_filters=related_filters, smart_scope=smart_scope, search_field=search_field) }}"
+           {% if active %}aria-current="true"{% endif %}>
+          <span class="search-menu-check" aria-hidden="true">{{ "✓" if active else "" }}</span>{{ flt.label }}
         </a>
       {% endfor %}
-      {% if q or selected_filter %}
-        <a class="chip chip-clear"
-           href="{{ list_url(base_url, '', '', menu_id, view, selected_group) }}">Clear</a>
-      {% endif %}
-    </div>
+      </div>
+    </details>
   {% endif %}
   {% if search.group_bys %}
-    <div class="groupby-chips">
-      <span class="muted">Group by</span>
+    <details class="search-menu">
+      <summary>Group By{% if selected_group %}<span class="search-menu-count">1</span>{% endif %}</summary>
+      <div class="search-menu-panel">
+        <a class="search-menu-option{{ ' search-menu-option-active' if not selected_group else '' }}"
+           href="{{ list_url(base_url, q, selected_filter, menu_id, view, '', origin=origin, related_filters=related_filters, smart_scope=smart_scope, search_field=search_field) }}">
+          <span class="search-menu-check" aria-hidden="true">{{ "✓" if not selected_group else "" }}</span>No grouping
+        </a>
       {% for group in search.group_bys %}
-        <a class="chip {{ 'chip-active' if group.name == selected_group else '' }}"
-           href="{{ list_url(base_url, q, selected_filter, menu_id, view, '' if group.name == selected_group else group.name) }}">
-          {{ group.label }}
+        <a class="search-menu-option{{ ' search-menu-option-active' if group.name == selected_group else '' }}"
+           href="{{ list_url(base_url, q, selected_filter, menu_id, view, '' if group.name == selected_group else group.name, origin=origin, related_filters=related_filters, smart_scope=smart_scope, search_field=search_field) }}"
+           {% if group.name == selected_group %}aria-current="true"{% endif %}>
+          <span class="search-menu-check" aria-hidden="true">{{ "✓" if group.name == selected_group else "" }}</span>{{ group.label }}
         </a>
       {% endfor %}
-    </div>
+      </div>
+    </details>
   {% endif %}
 </form>
 
@@ -164,7 +211,7 @@
         <span class="group-count">{{ group.count }}</span>
       </h2>
       {% if is_kanban %}
-        {{ kanban_cards(group.records, kanban, base_url, menu_id) }}
+        {{ kanban_cards(group.records, kanban, base_url, menu_id, action.res_model == "core.product_template") }}
       {% else %}
         {{ record_table(group.records, spec, base_url, menu_id) }}
       {% endif %}
@@ -172,7 +219,7 @@
   {% endfor %}
 {% elif records %}
   {% if is_kanban %}
-    {{ kanban_cards(records, kanban, base_url, menu_id) }}
+    {{ kanban_cards(records, kanban, base_url, menu_id, action.res_model == "core.product_template") }}
   {% else %}
     {{ record_table(records, spec, base_url, menu_id) }}
   {% endif %}
@@ -180,8 +227,13 @@
   <div class="empty-state panel">
     <h2>Nothing here yet</h2>
     <p class="muted">
-      {% if q or selected_filter %}No records match this search.
+      {% if empty_state_link %}No records are in this stage yet.
+      {% elif q or selected_filter %}No records match this search.
       {% else %}Create the first record to get started.{% endif %}
+      {% if empty_state_link %}
+        View confirmed documents under
+        <a href="{{ empty_state_link.url }}">{{ empty_state_link.label }}</a>.
+      {% endif %}
     </p>
   </div>
 {% endif %}
@@ -189,13 +241,13 @@
 {% if total > limit and not groups %}
 <nav class="pager" aria-label="Pagination">
   {% if offset > 0 %}
-    <a class="btn btn-sm" href="{{ list_url(base_url, q, selected_filter, menu_id, view, selected_group, prev_offset) }}">Previous</a>
+    <a class="btn btn-sm" href="{{ list_url(base_url, q, selected_filter, menu_id, view, selected_group, prev_offset, origin, related_filters, smart_scope, search_field) }}">Previous</a>
   {% else %}
     <span class="btn btn-sm btn-disabled">Previous</span>
   {% endif %}
   <span class="pager-info">{{ offset + 1 }}–{{ [offset + limit, total] | min }} of {{ total }}</span>
   {% if next_offset is not none %}
-    <a class="btn btn-sm" href="{{ list_url(base_url, q, selected_filter, menu_id, view, selected_group, next_offset) }}">Next</a>
+    <a class="btn btn-sm" href="{{ list_url(base_url, q, selected_filter, menu_id, view, selected_group, next_offset, origin, related_filters, smart_scope, search_field) }}">Next</a>
   {% else %}
     <span class="btn btn-sm btn-disabled">Next</span>
   {% endif %}

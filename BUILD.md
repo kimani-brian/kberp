@@ -728,15 +728,16 @@ A browser smoke that clicks the real UI now runs with `make smoke` (requires a
 running stack and Chrome; set `CHROME_PATH` if needed). It signs in, opens all
 five apps and their first screens, checks search and kanban, creates a contact,
 creates and confirms a quotation, then creates and posts its invoice through
-object buttons. It also checks for console/network errors and that the build
-stamp matches the running image. All 22 checks pass against the rebuilt
+object buttons. It also checks that a new RFQ shows the Odoo toolbar and sends
+from the toolbar in one save. It checks for console/network errors and that the
+build stamp matches the running image. All 24 checks pass against the rebuilt
 containers.
 
 `make smoke-menus` clicks every top-bar menu button and link in all five apps
 (**132 controls**) and `make smoke-controls` clicks every page-header control
 on each app's primary list (**50 controls**). Both pass with no blank screens,
 access-denied pages or JavaScript errors. `make smoke-all` runs all three
-suites: **204 browser checks in total**.
+suites: **206 browser checks in total**.
 
 The first demo attempt exposed the one operational trap worth recording: the
 Compose `web` and `worker` containers had been built five days earlier and were
@@ -784,10 +785,84 @@ narrow screens it stacks below the form. Both the server-rendered form and the
 KWL form renderer produce the same layout.
 
 Editable fields inside `record-form` are now field lines rather than rectangular
-boxes: label above, transparent background, no side/top border, a single
-underline that turns into a two-pixel focus line. Search, login and chatter note
-boxes keep their comfortable styling. Read-only values carry a dashed baseline
-so columns still line up.
+boxes: transparent background, no side/top border, a single underline that
+turns into a two-pixel focus line. Labels sit **beside** their field line on the
+left across the whole system. Search, login and chatter note boxes keep their
+comfortable styling. Read-only values carry a dashed baseline so columns still
+line up. Clicking anywhere in a date or datetime field calls `showPicker()`, so
+the calendar opens from the whole field rather than only its icon.
+
+The Taxes cell on document lines is now a real dropdown, not a stacked
+multi-select: click it to open a menu with VAT 16%, Zero rated, 8%, 0% EXEMPT,
+2% WH, 0% EXPORT and 2% CTL. Selection syncs to the hidden `tax_ids` multi-select
+that the form submits, in both server and KWL renderers.
+
+Date and datetime values are normalised to `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM`
+for inputs and rendered as `YYYY-MM-DD HH:MM`, so no microseconds or timezone
+offsets appear. Editing quantity, unit price or discount recalculates the line
+subtotal on change (clicking away), then recomputes Untaxed/Tax/Total using the
+tax rates attached to the dropdown options. Both renderers do this.
+
+Save/Discard, object buttons, the status pipeline and the Send message / Log
+note / Activity controls now share one straight toolbar row directly above the
+document and chatter, with the app menubar on its own single line above that.
+
+The line tab is now the grid itself, as in the reference screenshots: no inner
+"Lines" heading and no "Order Lines" label before the table. Purchase shows
+Product, Analytic Distribution, Quantity, Received, Unit, Unit Price, Taxes
+and Amount; Sales shows Product, Quantity, Unit, Unit Price, Taxes and Amount. Three blank
+rows ship by default, the Add a product/section/note/Catalog links sit directly
+below the header, and the "Define your terms and conditions..." textarea sits
+under the grid. This also removed the overlap seen on saved purchase orders:
+wide line tables now scroll inside the document column instead of running
+under the chatter rail, and the tax menu is position-fixed so it still escapes
+the scroller.
+
+Delete is no longer a loose button in the chatter rail. A native `<details>`
+gear next to Discard opens a small actions menu containing Delete on every form,
+so it works even before the client script boots. The same gear holds the
+secondary document actions (Lock/Unlock, Cancel, Set to Draft) so the toolbar
+only shows the business step in front of the user: Send by Email, Confirm
+Order, Approve Order, Receive Products or Create Bill (only while the order is
+billable). Primary steps use the filled toolbar button, as in Odoo.
+
+Purchase, sales and product forms carry clickable smart buttons for Receipt,
+Vendor Bills, Delivery, Invoices and On Hand. Receipt and bill buttons open the
+linked list filtered by the document's origin, so one order never shows the
+whole warehouse's receipts; their count is green when the linked document is
+done/posted and amber while it is still open. On-hand quantities appear once a
+receipt is validated, as in Odoo — confirming the PO alone only creates the
+incoming picking.
+
+The PO's Receive Products button opens the receipt created from that order (or
+the origin-filtered list when there are several). Validating the receipt
+updates the PO immediately: the Received column on each line, the receipt
+status and the smart-button tone change on the same request, and the quants are
+written. Confirmation Date is stamped when the order is confirmed and shown
+under Other Information together with Order Date, Source Document, Incoterm,
+Buyer, Payment Terms and Receipt Status; Set to Draft clears it.
+
+Products now have a kanban view as well as the list, and the Products action
+opens kanban by default. Clicking a card opens the product form.
+
+Purchase and sales headers keep Odoo's secondary actions visible in the main
+toolbar, with reports positioned by their `after` attribute (Print follows
+Confirm Order and precedes Cancel). This applies to a new, unsaved document
+too: a new RFQ offers Send RFQ, Confirm Order, Print and Cancel, and clicking
+one saves the draft first and then runs the action, so the user does not have
+to save and hunt for the button again. If the action fails validation, the
+saved draft stays open with the error instead of silently disappearing.
+
+Sales and purchase documents now follow the Odoo document layout from the
+reference screenshots: Save/Discard and object buttons in a toolbar at the
+top, a favourite star beside the title, a three-step status pipeline
+(Quotation → Quotation Sent → Sales Order, or RFQ → RFQ Sent → Purchase Order),
+`Order Lines` and `Other Info` tabs, Add a product / section / note / Catalog
+line actions, a right-aligned Untaxed / Tax / Total footer, and Send message /
+Log note / Activity buttons in the chatter rail. Status and totals are promoted
+out of the XML field grid by `form_spec`, so both the server renderer and KWL
+produce the same document layout. The chatter buttons set the stored message
+type (`comment` or `note`) or open the activity composer.
 
 Regression coverage: `test_every_app_opens_on_its_first_menu` asserts the 302
 and the real action URL, `test_form_shows_chatter_in_a_right_hand_rail` checks

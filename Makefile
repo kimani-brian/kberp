@@ -19,7 +19,7 @@ help:
 	@echo "make check     lint + types + parity + tests"
 	@echo "make bench     p95 list query on 10,000 partners"
 	@echo "make backup-drill  dump, restore, compare and measure RPO/RTO"
-	@echo "make smoke         drive the running UI with Chrome (22 checks)"
+	@echo "make smoke         drive the running UI with Chrome (23 checks)"
 	@echo "make smoke-menus   click every top-bar menu in all five apps"
 	@echo "make smoke-controls click every page-header control in all five apps"
 	@echo "make smoke-all     run all three browser suites"

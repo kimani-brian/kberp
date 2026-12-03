@@ -482,7 +482,9 @@
       if (crumb.url) {
         nav.appendChild(h("a", { href: crumb.url }, crumb.name));
       } else {
-        nav.appendChild(h("span", { "aria-current": "page" }, crumb.name));
+        nav.appendChild(
+          h("span", crumb.current ? { "aria-current": "page" } : {}, crumb.name)
+        );
       }
       if (index < items.length - 1) {
         nav.appendChild(h("span", { class: "crumb-sep" }, "/"));
@@ -511,7 +513,8 @@
     mail: "M3 5h18v14H3zM3 7l9 6 9-6",
     note: "M4 20h4l11-11-4-4L4 16zM14 6l4 4",
     clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
-    star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"
+    star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z",
+    settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"
   };
   function icon(name, size = 15) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -528,6 +531,45 @@
     path.setAttribute("d", ICON_PATHS[name] ?? "");
     svg.appendChild(path);
     return svg;
+  }
+  function lineCell(row, name) {
+    return Array.from(row.querySelectorAll("[name]")).find(
+      (field) => (field.getAttribute("name") || "").endsWith(`[${name}]`)
+    ) ?? null;
+  }
+  function lineAmount(row) {
+    const qty = Number(lineCell(row, "qty")?.value || 0);
+    const price = Number(lineCell(row, "price_unit")?.value || 0);
+    const discount = Number(lineCell(row, "discount")?.value || 0);
+    return qty * price * (1 - discount / 100);
+  }
+  function recalcLine(row) {
+    const amount = lineAmount(row).toFixed(2);
+    const subtotal = lineCell(row, "subtotal");
+    if (!subtotal) return;
+    if ("value" in subtotal) subtotal.value = amount;
+    else subtotal.textContent = amount;
+  }
+  function recalcTotals(form) {
+    let untaxed = 0;
+    let tax = 0;
+    form.querySelectorAll(".line-editor tbody tr").forEach((row) => {
+      const subtotal = lineAmount(row);
+      untaxed += subtotal;
+      const select = row.querySelector(".tax-select");
+      if (select) {
+        const rate = Array.from(select.options).filter((option) => option.selected).reduce((sum, option) => sum + Number(option.dataset.rate || 0), 0);
+        tax += subtotal * rate / 100;
+      }
+    });
+    form.querySelectorAll(".form-total-row").forEach((row) => {
+      const label = row.querySelector("span")?.textContent.trim();
+      const value = row.querySelector("strong");
+      if (!value) return;
+      if (label === "Untaxed Amount") value.textContent = untaxed.toFixed(2);
+      else if (label === "Tax" || (label ?? "").startsWith("VAT")) value.textContent = tax.toFixed(2);
+      else if (label === "Total") value.textContent = (untaxed + tax).toFixed(2);
+    });
   }
   function renderForm(payload, onSaved) {
     const fragment = document.createDocumentFragment();
@@ -546,39 +588,12 @@
         favourite.getAttribute("aria-pressed") === "true" ? "false" : "true"
       );
     });
-    fragment.appendChild(
-      h(
-        "header",
-        { class: "page-head record-title" },
-        favourite,
-        h(
-          "div",
-          {},
-          h("h1", { text: payload.title_text }),
-          payload.record_id ? h("p", { class: "muted" }, `#${payload.record_id}`) : h("p", { class: "muted" }, "New record")
-        )
-      )
-    );
-    if (payload.spec.status) {
-      const status = payload.spec.status;
-      const flow = h("div", { class: "status-flow", role: "status", "aria-label": "Status" });
-      for (const stage of status.stages) {
-        flow.appendChild(h("span", { class: `status-step is-${stage.state}` }, stage.label));
-      }
-      if (status.terminal) {
-        flow.appendChild(h("span", { class: "status-step is-current" }, status.terminal));
-      }
-      fragment.appendChild(h("div", { class: "form-status-row" }, flow));
-    }
     const layout = h("div", {
       class: `form-layout${payload.record_id === null ? " is-single" : ""}`
     });
     const mainColumn = h("div", { class: "form-main" });
     const note = readOnlyNote(payload.can_create, payload.can_write);
     if (note) mainColumn.appendChild(note);
-    if (payload.record_id !== null && payload.smart_buttons.length) {
-      mainColumn.appendChild(smartButtons(payload));
-    }
     const canSave = payload.record_id === null ? payload.can_create : payload.can_write;
     const form = h("form", {
       id: "record-form",
@@ -595,74 +610,202 @@
         h("input", { type: "hidden", name: "menu", value: String(payload.menu_id) })
       );
     }
+    const runButton = (button, control) => {
+      control.addEventListener("click", () => {
+        void (async () => {
+          try {
+            control.disabled = true;
+            if (payload.record_id === null) {
+              const saved = await rpc("view.save", {
+                app: payload.app_key,
+                action_id: payload.action.id,
+                id: null,
+                values: collect(form),
+                menu: payload.menu_id,
+                object_action: button.name
+              });
+              if (saved.ok === false) {
+                toast(saved.message ?? "The action could not be completed.", "danger");
+                onSaved(saved, `${saved.record_url}${suffix}`);
+                return;
+              }
+              toast(saved.message ?? "Action completed.", "success");
+              if (saved.url) {
+                navigate(saved.url);
+                return;
+              }
+              onSaved(saved, `${saved.record_url}${suffix}`);
+              return;
+            }
+            const result = await rpc("object.action", {
+              app: payload.app_key,
+              action_id: payload.action.id,
+              id: payload.record_id,
+              menu: payload.menu_id,
+              name: button.name
+            });
+            toast(result.message ?? "Action completed.", "success");
+            if (result.url) {
+              navigate(result.url);
+              return;
+            }
+            onSaved(result, `${result.record_url}${suffix}`);
+          } catch (error) {
+            toast(
+              error instanceof RpcError ? error.message : "The action could not be completed.",
+              "danger"
+            );
+            control.disabled = false;
+          }
+        })();
+      });
+    };
+    const runReport = (report, control) => {
+      control.addEventListener("click", () => {
+        void (async () => {
+          if (payload.record_id !== null) return;
+          try {
+            control.disabled = true;
+            const saved = await rpc("view.save", {
+              app: payload.app_key,
+              action_id: payload.action.id,
+              id: null,
+              values: collect(form),
+              menu: payload.menu_id,
+              print_report: report.name
+            });
+            toast(saved.message ?? "Record created.", "success");
+            if (saved.url) {
+              navigate(saved.url);
+              return;
+            }
+            onSaved(saved, `${saved.record_url}${suffix}`);
+          } catch (error) {
+            toast(
+              error instanceof RpcError ? error.message : "The report could not be printed.",
+              "danger"
+            );
+            control.disabled = false;
+          }
+        })();
+      });
+    };
     const toolbar = h("div", {
       class: "form-toolbar",
       role: "toolbar",
       "aria-label": "Record actions"
     });
-    const primaryGroup = h("div", { class: "form-toolbar-group" });
+    const toolbarMain = h("div", { class: "form-toolbar-main" });
     const saveButton = h("button", {
-      class: "tool-btn",
+      class: "tool-btn tool-btn-icon",
       type: "submit",
       form: "record-form",
+      "aria-label": "Save",
+      title: "Save",
       disabled: !canSave
     });
-    saveButton.appendChild(icon("check"));
-    saveButton.appendChild(document.createTextNode(" Save"));
-    primaryGroup.appendChild(saveButton);
-    const discard = h("a", { class: "tool-btn", href: `${payload.base_url}${suffix}` });
+    saveButton.appendChild(icon("check", 15));
+    const discard = h("a", {
+      class: "tool-btn tool-btn-icon",
+      href: `${payload.base_url}${suffix}`,
+      "aria-label": "Discard",
+      title: "Discard"
+    });
     discard.appendChild(icon("close"));
-    discard.appendChild(document.createTextNode(" Discard"));
-    primaryGroup.appendChild(discard);
-    toolbar.appendChild(primaryGroup);
-    if (payload.record_id !== null) {
-      toolbar.appendChild(h("span", { class: "toolbar-divider", "aria-hidden": "true" }));
-      const actions = h("div", { class: "form-toolbar-group" });
-      for (const report of payload.spec.reports) {
-        const link = h("a", {
-          class: "tool-btn",
-          href: `${payload.record_url}/report/${report.name}`,
-          target: "_blank",
-          rel: "noopener"
-        });
-        link.appendChild(icon(report.name === "quotation" ? "eye" : "print"));
-        link.appendChild(document.createTextNode(` ${report.label}`));
-        actions.appendChild(link);
+    const titleActions = h("div", {
+      class: "record-title-actions",
+      role: "group",
+      "aria-label": "Record editing actions"
+    }, saveButton, discard);
+    const menuButtons = payload.spec.buttons.filter(
+      (button) => button.visible !== false && button.group === "menu"
+    );
+    if (payload.record_id !== null && (payload.can_unlink || menuButtons.length)) {
+      const menu = h("details", { class: "toolbar-menu" });
+      const gear = h("summary", {
+        class: "tool-btn",
+        "aria-label": "More actions",
+        title: "More actions"
+      });
+      gear.appendChild(icon("settings", 15));
+      const panel = h("div", { class: "menu-panel menu-right toolbar-menu-panel" });
+      for (const button of menuButtons) {
+        const control = h("button", { class: "menu-item", type: "button" }, button.label);
+        runButton(button, control);
+        panel.appendChild(control);
       }
-      for (const button of payload.spec.buttons) {
-        if (button.visible === false) continue;
+      if (payload.can_unlink) panel.appendChild(deleteForm(payload));
+      menu.appendChild(gear);
+      menu.appendChild(panel);
+      titleActions.appendChild(menu);
+    }
+    const actionButtons = payload.spec.buttons.filter(
+      (button) => button.visible !== false && button.group !== "menu"
+    );
+    if (actionButtons.length || payload.spec.reports.length) {
+      const actions = h("div", { class: "form-toolbar-group" });
+      const placed = new Set(actionButtons.map((button) => button.name));
+      const addReport = (report) => {
+        if (payload.record_id !== null) {
+          const link = h("a", {
+            class: "tool-btn",
+            href: `${payload.record_url}/report/${report.name}`,
+            target: "_blank",
+            rel: "noopener"
+          });
+          link.appendChild(icon(report.name === "quotation" ? "eye" : "print"));
+          link.appendChild(document.createTextNode(` ${report.label}`));
+          actions.appendChild(link);
+          return;
+        }
+        const control = h("button", { class: "tool-btn", type: "button" });
+        control.appendChild(icon(report.name === "quotation" ? "eye" : "print"));
+        control.appendChild(document.createTextNode(` ${report.label}`));
+        runReport(report, control);
+        actions.appendChild(control);
+      };
+      for (const button of actionButtons) {
         const control = h("button", {
-          class: `tool-btn${button.name === "action_confirm" ? " tool-btn-primary" : ""}`,
+          class: `tool-btn${button.class?.includes("btn-primary") ? " tool-btn-primary" : ""}`,
           type: "button"
         });
         control.appendChild(document.createTextNode(button.label));
-        control.addEventListener("click", () => {
-          void (async () => {
-            try {
-              control.disabled = true;
-              const result = await rpc("object.action", {
-                app: payload.app_key,
-                action_id: payload.action.id,
-                id: payload.record_id,
-                menu: payload.menu_id,
-                name: button.name
-              });
-              toast(result.message ?? "Action completed.", "success");
-              onSaved(result, `${result.record_url}${suffix}`);
-            } catch (error) {
-              toast(
-                error instanceof RpcError ? error.message : "The action could not be completed.",
-                "danger"
-              );
-              control.disabled = false;
-            }
-          })();
-        });
+        runButton(button, control);
         actions.appendChild(control);
+        for (const report of payload.spec.reports) {
+          if (report.after === button.name) addReport(report);
+        }
       }
-      toolbar.appendChild(actions);
+      for (const report of payload.spec.reports) {
+        if (!report.after || !placed.has(report.after)) addReport(report);
+      }
+      toolbarMain.appendChild(actions);
     }
-    fragment.insertBefore(toolbar, fragment.firstChild);
+    toolbar.appendChild(toolbarMain);
+    if (payload.spec.status) {
+      const status = payload.spec.status;
+      const flow = h("div", { class: "status-flow", role: "status", "aria-label": "Status" });
+      for (const stage of status.stages) {
+        flow.appendChild(h("span", { class: `status-step is-${stage.state}` }, stage.label));
+      }
+      if (status.terminal) {
+        flow.appendChild(h("span", { class: "status-step is-current" }, status.terminal));
+      }
+      toolbar.appendChild(h("div", { class: "form-toolbar-side" }, flow));
+    }
+    fragment.appendChild(
+      h(
+        "header",
+        { class: "page-head record-title" },
+        h("h1", { text: payload.title_text }),
+        favourite,
+        titleActions
+      )
+    );
+    fragment.appendChild(toolbar);
+    if (payload.record_id !== null && payload.smart_buttons.length) {
+      fragment.appendChild(smartButtons(payload));
+    }
     for (const group of payload.spec.groups) {
       form.appendChild(groupSection(group, payload.record));
     }
@@ -688,7 +831,8 @@
       event.preventDefault();
       if (!canSave || saveButton.disabled) return;
       saveButton.disabled = true;
-      saveButton.textContent = "Saving\u2026";
+      saveButton.setAttribute("aria-label", "Saving");
+      saveButton.title = "Saving";
       try {
         const saved = await rpc("view.save", {
           app: payload.app_key,
@@ -705,7 +849,8 @@
         toast(message, "danger");
         focusFirstInvalid(form);
         saveButton.disabled = false;
-        saveButton.textContent = "Save";
+        saveButton.setAttribute("aria-label", "Save");
+        saveButton.title = "Save";
       }
     });
     const scanButton = form.querySelector("[data-barcode-scan]");
@@ -736,14 +881,27 @@
         })();
       });
     }
+    form.addEventListener("change", (event) => {
+      const target = event.target;
+      if (!target) return;
+      if (target.matches(".tax-option input")) {
+        recalcTotals(form);
+        return;
+      }
+      const name = target.name;
+      if (!name || !name.startsWith("order_line[")) return;
+      const row = target.closest("tr");
+      if (!row || !row.closest(".line-editor")) return;
+      if (/\[(qty|price_unit|discount)\]$/.test(name)) {
+        recalcLine(row);
+        recalcTotals(form);
+      }
+    });
     mainColumn.appendChild(form);
     layout.appendChild(mainColumn);
     if (payload.record_id !== null) {
       const side = h("aside", { class: "chatter-side", "aria-label": "Chatter" });
       side.appendChild(chatter(payload));
-      if (payload.can_unlink) {
-        side.appendChild(deleteForm(payload));
-      }
       layout.appendChild(side);
     }
     fragment.appendChild(layout);
@@ -754,7 +912,7 @@
       return h(
         "span",
         { class: "readonly-value" },
-        displayValue(
+        field.display || displayValue(
           value,
           field.type,
           field.options.map((option) => [String(option.value), option.label])
@@ -872,9 +1030,28 @@
         }
         return select;
       }
+      case "datetime":
+        return h("input", {
+          class: "input",
+          type: "datetime-local",
+          name: field.name,
+          id: `f-${field.name}`,
+          required,
+          value: String(rawValue(value))
+        });
+      case "date":
+        return h("input", {
+          class: "input",
+          type: "date",
+          name: field.name,
+          id: `f-${field.name}`,
+          required,
+          value: String(rawValue(value))
+        });
       case "text":
         return h("textarea", {
-          class: "input input-textarea",
+          class: "input input-textarea terms-input",
+          placeholder: field.name === "note" || field.name === "terms" ? "Define your terms and conditions..." : "",
           name: field.name,
           id: `f-${field.name}`,
           rows: Number(field.rows) || 3,
@@ -891,15 +1068,6 @@
           name: field.name,
           id: `f-${field.name}`,
           value: rawValue(value),
-          required
-        });
-      case "date":
-        return h("input", {
-          class: "input",
-          type: "date",
-          name: field.name,
-          id: `f-${field.name}`,
-          value: rawValue(value).slice(0, 10),
           required
         });
       default:
@@ -933,7 +1101,10 @@
       body.appendChild(lineRow(field, line, String(line.id)));
     }
     let nextLine = 0;
-    body.appendChild(lineRow(field, {}, `new-${nextLine}`));
+    for (let index = 0; index < 3; index += 1) {
+      body.appendChild(lineRow(field, {}, `new-${index}`));
+    }
+    nextLine = 2;
     table.appendChild(body);
     wrap.appendChild(h("div", { class: "table-wrap" }, table));
     if (field.editable) {
@@ -991,7 +1162,72 @@
   }
   function lineInput(sub, value, name) {
     if (sub.readonly) {
-      return h("span", { class: "readonly-value" }, rawValue(value));
+      return h("span", { class: "readonly-value", name }, rawValue(value));
+    }
+    if (sub.widget === "tax") {
+      const picker = h("div", { class: "tax-picker" });
+      const selected = new Set(
+        Array.isArray(value) ? value.map((item) => String(rawValue(item))) : []
+      );
+      const valueLabel = h("span", { class: "tax-value" });
+      const refreshLabel = () => {
+        const count = selected.size;
+        valueLabel.textContent = count ? `${count} tax${count === 1 ? "" : "es"}` : "Taxes";
+      };
+      refreshLabel();
+      const trigger = h("button", {
+        class: "tax-trigger",
+        type: "button",
+        "aria-expanded": "false"
+      });
+      trigger.appendChild(valueLabel);
+      trigger.appendChild(icon("chevron-right", 14));
+      const menu = h("div", { class: "tax-menu" });
+      menu.hidden = true;
+      const hidden = h("select", { class: "visually-hidden tax-select", name, multiple: true });
+      for (const option of sub.options) {
+        const key = String(option.value);
+        hidden.appendChild(
+          h(
+            "option",
+            { value: key, selected: selected.has(key), "data-rate": String(option.rate ?? 0) },
+            option.label
+          )
+        );
+        const row = h("label", { class: "tax-option" });
+        const box = h("input", { type: "checkbox", checked: selected.has(key) });
+        box.addEventListener("change", () => {
+          if (box.checked) selected.add(key);
+          else selected.delete(key);
+          const target = [...hidden.options].find((item) => item.value === key);
+          if (target) target.selected = box.checked;
+          refreshLabel();
+        });
+        row.appendChild(box);
+        row.appendChild(h("span", {}, option.label));
+        menu.appendChild(row);
+      }
+      trigger.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (menu.hidden) {
+          const rect = trigger.getBoundingClientRect();
+          menu.style.left = `${rect.left}px`;
+          menu.style.top = `${rect.bottom + 4}px`;
+          menu.style.width = `${Math.max(rect.width, 170)}px`;
+        }
+        menu.hidden = !menu.hidden;
+        trigger.setAttribute("aria-expanded", String(!menu.hidden));
+      });
+      document.addEventListener("click", (event) => {
+        if (!picker.contains(event.target)) {
+          menu.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      });
+      picker.appendChild(trigger);
+      picker.appendChild(menu);
+      picker.appendChild(hidden);
+      return picker;
     }
     if (sub.type === "many2many") {
       const select = h("select", {
@@ -1048,12 +1284,16 @@
     const grid = h("div", { class: "form-grid" });
     for (const field of group.fields) {
       const value = record[field.name] ?? field.value;
+      if (field.type === "one2many") {
+        grid.appendChild(h("div", { class: "field line-field field-wide" }, widget(field, value)));
+        continue;
+      }
       const wrapper = h("div", {
-        class: `field${field.type === "text" || field.type === "one2many" || field.widget === "status" ? " field-wide" : ""}`
+        class: `field${field.type === "text" || field.widget === "status" ? " field-wide" : ""}`
       });
       if (field.widget === "radio") {
         wrapper.appendChild(h("span", { class: "field-label" }, field.label));
-      } else if (field.type !== "boolean" && field.widget !== "status") {
+      } else if (field.type !== "boolean" && field.widget !== "status" && field.name !== "terms") {
         wrapper.appendChild(
           h(
             "label",
@@ -1098,10 +1338,11 @@
   function smartButtons(payload) {
     const row = h("div", { class: "smart-buttons", role: "list" });
     for (const button of payload.smart_buttons) {
+      const className = `smart-button tone-${button.tone ?? "muted"}`;
       row.appendChild(
         h(
-          "div",
-          { class: "smart-button", role: "listitem" },
+          button.url ? "a" : "div",
+          button.url ? { class: className, role: "listitem", href: button.url } : { class: className, role: "listitem" },
           h("strong", {}, String(button.count)),
           h("span", {}, button.label)
         )
@@ -1159,19 +1400,13 @@
     const first = form.querySelector("[required]");
     if (first && !first.value) first.focus();
   }
-  function chatter(payload) {
-    const section = h("section", { class: "panel chatter" });
-    const heading = h("div", { class: "chatter-head-row" });
-    heading.appendChild(h("h2", { class: "section-title" }, "Chatter"));
-    heading.appendChild(
-      postForm(payload, "follow", [], h("button", { class: "btn btn-sm", type: "submit" }, "Follow"))
-    );
-    section.appendChild(heading);
-    const actions = h("div", { class: "chatter-actions", role: "group", "aria-label": "Chatter actions" });
+  function chatterToolbar(payload) {
+    const group = h("div", { class: "form-toolbar-group chatter-toolbar" });
     const focusComposer = (kind) => {
-      const type = noteForm.querySelector("input[name='message_type']");
+      const noteForm = document.querySelector(".note-form");
+      const type = noteForm?.querySelector("input[name='message_type']");
       if (type) type.value = kind;
-      const body = noteForm.querySelector("#chatter-body");
+      const body = noteForm?.querySelector("#chatter-body");
       if (body) {
         body.placeholder = kind === "note" ? "Log an internal note\u2026" : "Write a message\u2026";
         body.focus();
@@ -1181,42 +1416,36 @@
       ["Send message", "mail", "message"],
       ["Log note", "note", "note"]
     ]) {
-      const button = h("button", { class: "btn btn-sm", type: "button" });
+      const button = h("button", { class: "tool-btn", type: "button" });
       button.appendChild(icon(glyph, 14));
       button.appendChild(document.createTextNode(` ${label}`));
       button.addEventListener("click", () => focusComposer(kind));
-      actions.appendChild(button);
+      group.appendChild(button);
     }
-    const activityButton = h("button", { class: "btn btn-sm", type: "button" });
-    activityButton.appendChild(icon("clock", 14));
-    activityButton.appendChild(document.createTextNode(" Activity"));
-    activityButton.addEventListener("click", () => {
-      const details = section.querySelector(".activity-form details") ?? section.querySelector("details.activity-form");
+    const activity = h("button", { class: "tool-btn", type: "button" });
+    activity.appendChild(icon("clock", 14));
+    activity.appendChild(document.createTextNode(" Activity"));
+    activity.addEventListener("click", () => {
+      const details = document.querySelector(".activity-form, details.activity-form");
       if (details) {
         details.open = true;
-        const control = details.querySelector("select, input");
-        if (control) control.focus();
+        details.querySelector("select, input")?.focus();
       }
     });
-    actions.appendChild(activityButton);
-    section.appendChild(actions);
-    if (payload.followers.length) {
-      const followers = h("div", { class: "followers", "aria-label": "Followers" });
-      followers.appendChild(h("span", { class: "muted" }, "Followers"));
-      for (const follower of payload.followers) {
-        const name = follower.partner_id?.name ?? "Unknown";
-        followers.appendChild(
-          h(
-            "span",
-            { class: "follower-chip" },
-            h("span", { class: "follower-avatar", "aria-hidden": "true" }, name.slice(0, 1).toUpperCase()),
-            name
-          )
-        );
-      }
-      section.appendChild(followers);
-    }
-    section.appendChild(activityBlock(payload));
+    group.appendChild(activity);
+    return group;
+  }
+  function chatter(payload) {
+    const section = h("section", { class: "panel chatter" });
+    const heading = h("div", { class: "chatter-head-row" });
+    heading.appendChild(h("h2", { class: "section-title" }, "Chatter"));
+    const headingActions = h("div", { class: "chatter-head-actions" });
+    headingActions.appendChild(chatterToolbar(payload));
+    headingActions.appendChild(
+      postForm(payload, "follow", [], h("button", { class: "btn btn-sm", type: "submit" }, "Follow"))
+    );
+    heading.appendChild(headingActions);
+    section.appendChild(heading);
     const noteForm = postForm(
       payload,
       "note",
@@ -1260,80 +1489,6 @@
     }
     section.appendChild(list);
     return section;
-  }
-  function activityBlock(payload) {
-    const block = h("div", { class: "activity-block" });
-    block.appendChild(h("h3", { class: "subsection-title" }, "Next activities"));
-    if (payload.activities.length) {
-      const list = h("ul", { class: "activity-list" });
-      for (const activity of payload.activities) {
-        const row = h("li", { class: "activity" });
-        row.appendChild(
-          h(
-            "div",
-            {},
-            h("strong", {}, activity.activity_type_id?.name ?? "Activity"),
-            h("span", {}, activity.summary ?? ""),
-            h(
-              "span",
-              { class: "muted" },
-              activity.date_deadline ? `due ${String(activity.date_deadline).slice(0, 10)}` : "no date"
-            )
-          )
-        );
-        row.appendChild(
-          postForm(
-            payload,
-            `activity/${activity.id}/done`,
-            [],
-            h("button", { class: "btn btn-sm", type: "submit" }, "Done")
-          )
-        );
-        list.appendChild(row);
-      }
-      block.appendChild(list);
-    } else {
-      block.appendChild(h("p", { class: "muted" }, "Nothing scheduled."));
-    }
-    if (!payload.activity_types.length) return block;
-    const details = h("details", { class: "activity-form" });
-    details.appendChild(h("summary", {}, "Schedule an activity"));
-    const typeSelect = h("select", { class: "input", name: "activity_type_id", required: true });
-    for (const type of payload.activity_types) {
-      typeSelect.appendChild(h("option", { value: String(type.id) }, type.name));
-    }
-    details.appendChild(
-      postForm(
-        payload,
-        "activity",
-        [
-          labelField("Activity", typeSelect),
-          labelField(
-            "Summary",
-            h("input", { class: "input", type: "text", name: "summary" })
-          ),
-          labelField(
-            "Due date",
-            h("input", { class: "input", type: "date", name: "date_deadline" })
-          ),
-          labelField(
-            "Note",
-            h("input", { class: "input", type: "text", name: "note" })
-          )
-        ],
-        h("button", { class: "btn btn-sm", type: "submit" }, "Schedule")
-      )
-    );
-    block.appendChild(details);
-    return block;
-  }
-  function labelField(label, input) {
-    return h(
-      "div",
-      { class: "field" },
-      h("label", { class: "field-label" }, label),
-      input
-    );
   }
   function postForm(payload, suffix, children, button, extraClass = "") {
     const form = h("form", {
@@ -1393,8 +1548,22 @@
     });
     return form;
   }
+  document.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest(".toolbar-menu")) return;
+    for (const menu of document.querySelectorAll(
+      "details.toolbar-menu[open]"
+    )) {
+      menu.open = false;
+    }
+  });
 
   // src/views/list.ts
+  function smartScopeParams(payload) {
+    return {
+      ...payload.related_filters,
+      smart_scope: payload.smart_scope ? "1" : null
+    };
+  }
   function renderList(payload) {
     const fragment = document.createDocumentFragment();
     fragment.appendChild(breadcrumbs(payload.breadcrumbs));
@@ -1419,7 +1588,7 @@
         h(
           "div",
           {},
-          h("h1", { text: payload.spec.string }),
+          h("h1", { text: payload.action.name }),
           h(
             "p",
             { class: "muted" },
@@ -1432,16 +1601,24 @@
     if (note) fragment.appendChild(note);
     fragment.appendChild(searchBar(payload));
     if (payload.groups.length === 0 && payload.records.length === 0) {
+      const emptyMessage = h(
+        "p",
+        { class: "muted" },
+        payload.empty_state_link ? "No records are in this stage yet." : payload.q || payload.selected_filter ? "No records match this search." : "Create the first record to get started."
+      );
+      if (payload.empty_state_link) {
+        emptyMessage.append(
+          " View confirmed documents under ",
+          h("a", { href: payload.empty_state_link.url }, payload.empty_state_link.label),
+          "."
+        );
+      }
       fragment.appendChild(
         h(
           "div",
           { class: "empty-state panel" },
           h("h2", { text: "Nothing here yet" }),
-          h(
-            "p",
-            { class: "muted" },
-            payload.q || payload.selected_filter ? "No records match this search." : "Create the first record to get started."
-          )
+          emptyMessage
         )
       );
       return fragment;
@@ -1477,14 +1654,36 @@
       type: "search",
       name: "q",
       value: payload.q,
-      placeholder: `Search ${payload.spec.string.toLowerCase()}\u2026`,
+      placeholder: `Search ${payload.action.name.toLowerCase()}\u2026`,
       "aria-label": "Search"
     });
+    const searchField = h(
+      "select",
+      { class: "input search-field", name: "search_field", "aria-label": "Search field" },
+      h("option", { value: "", selected: !payload.search_field }, "All searchable fields"),
+      ...payload.search.search_fields.map(
+        (field) => h(
+          "option",
+          { value: field.name, selected: field.name === payload.search_field },
+          field.label
+        )
+      )
+    );
+    const searchQuery = h(
+      "div",
+      { class: "search-query" },
+      searchField,
+      h("label", { class: "search-input" }, h("span", { class: "search-mark" }, "\u2315"), input)
+    );
     const form = h(
       "form",
       { class: "searchbar", method: "get", action: payload.base_url, role: "search" },
-      h("label", { class: "search-input" }, h("span", { class: "search-mark" }, "\u2315"), input),
-      h("button", { class: "btn", type: "submit" }, "Search")
+      searchQuery,
+      h(
+        "button",
+        { class: "btn search-submit", type: "submit", "aria-label": "Search", title: "Search" },
+        h("span", { class: "search-mark", "aria-hidden": "true" }, "\u2315")
+      )
     );
     if (payload.menu_id) {
       form.appendChild(
@@ -1508,78 +1707,208 @@
         h("input", { type: "hidden", name: "group_by", value: payload.selected_group })
       );
     }
+    if (payload.origin) {
+      form.appendChild(h("input", { type: "hidden", name: "origin", value: payload.origin }));
+    }
+    if (payload.smart_scope) {
+      form.appendChild(h("input", { type: "hidden", name: "smart_scope", value: "1" }));
+    }
+    for (const [name, value] of Object.entries(payload.related_filters)) {
+      form.appendChild(h("input", { type: "hidden", name, value: String(value) }));
+    }
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       navigate(
         listHref(payload.base_url, {
+          ...smartScopeParams(payload),
           q: input.value.trim(),
           filter: payload.selected_filter,
+          search_field: searchField.value,
           menu: payload.menu_id,
           view: payload.view === "kanban" ? "kanban" : null,
-          group_by: payload.selected_group
+          group_by: payload.selected_group,
+          origin: payload.origin
         })
       );
     });
     if (payload.search.filters.length) {
-      const chips = h("div", { class: "filter-chips" });
+      const panel = h("div", { class: "search-menu-panel" });
       for (const filter of payload.search.filters) {
-        chips.appendChild(
+        const active = payload.selected_filters.includes(filter.name);
+        const filters = active ? payload.selected_filters.filter((name) => name !== filter.name) : [...payload.selected_filters, filter.name];
+        panel.appendChild(
           h(
             "a",
             {
-              class: `chip ${filter.name === payload.selected_filter ? "chip-active" : ""}`,
+              class: `search-menu-option${active ? " search-menu-option-active" : ""}`,
               href: listHref(payload.base_url, {
+                ...smartScopeParams(payload),
                 q: payload.q,
-                filter: filter.name,
+                filter: filters.join(","),
+                search_field: payload.search_field,
                 menu: payload.menu_id,
                 view: payload.view === "kanban" ? "kanban" : null,
-                group_by: payload.selected_group
-              })
+                group_by: payload.selected_group,
+                origin: payload.origin
+              }),
+              "aria-current": active ? "true" : null
             },
+            h("span", { class: "search-menu-check", "aria-hidden": "true" }, active ? "\u2713" : ""),
             filter.label
           )
         );
       }
-      if (payload.q || payload.selected_filter) {
-        chips.appendChild(
-          h(
-            "a",
-            {
-              class: "chip chip-clear",
-              href: listHref(payload.base_url, {
-                menu: payload.menu_id,
-                view: payload.view === "kanban" ? "kanban" : null,
-                group_by: payload.selected_group
-              })
-            },
-            "Clear"
-          )
-        );
-      }
-      form.appendChild(chips);
+      const menu = h(
+        "details",
+        { class: "search-menu" },
+        h(
+          "summary",
+          {},
+          "Filters",
+          payload.selected_filters.length ? h("span", { class: "search-menu-count" }, String(payload.selected_filters.length)) : null
+        ),
+        panel
+      );
+      form.appendChild(menu);
     }
     if (payload.search.group_bys.length) {
-      const chips = h("div", { class: "groupby-chips" });
-      chips.appendChild(h("span", { class: "muted" }, "Group by"));
+      const panel = h(
+        "div",
+        { class: "search-menu-panel" },
+        h(
+          "a",
+          {
+            class: `search-menu-option${payload.selected_group ? "" : " search-menu-option-active"}`,
+            href: listHref(payload.base_url, {
+              ...smartScopeParams(payload),
+              q: payload.q,
+              filter: payload.selected_filter,
+              search_field: payload.search_field,
+              menu: payload.menu_id,
+              view: payload.view === "kanban" ? "kanban" : null,
+              group_by: null,
+              origin: payload.origin
+            })
+          },
+          h(
+            "span",
+            { class: "search-menu-check", "aria-hidden": "true" },
+            payload.selected_group ? "" : "\u2713"
+          ),
+          "No grouping"
+        )
+      );
       for (const group of payload.search.group_bys) {
-        chips.appendChild(
+        const active = group.name === payload.selected_group;
+        panel.appendChild(
           h(
             "a",
             {
-              class: `chip ${group.name === payload.selected_group ? "chip-active" : ""}`,
+              class: `search-menu-option${active ? " search-menu-option-active" : ""}`,
               href: listHref(payload.base_url, {
+                ...smartScopeParams(payload),
                 q: payload.q,
                 filter: payload.selected_filter,
+                search_field: payload.search_field,
                 menu: payload.menu_id,
                 view: payload.view === "kanban" ? "kanban" : null,
-                group_by: group.name === payload.selected_group ? null : group.name
-              })
+                group_by: active ? null : group.name,
+                origin: payload.origin
+              }),
+              "aria-current": active ? "true" : null
             },
+            h("span", { class: "search-menu-check", "aria-hidden": "true" }, active ? "\u2713" : ""),
             group.label
           )
         );
       }
-      form.appendChild(chips);
+      form.appendChild(
+        h(
+          "details",
+          { class: "search-menu" },
+          h(
+            "summary",
+            {},
+            "Group By",
+            payload.selected_group ? h("span", { class: "search-menu-count" }, "1") : null
+          ),
+          panel
+        )
+      );
+    }
+    if (payload.selected_filters.length || payload.selected_group || payload.origin || payload.q || payload.search_field) {
+      const chips = h("div", { class: "filter-chips" });
+      for (const filter of payload.search.filters) {
+        if (!payload.selected_filters.includes(filter.name)) continue;
+        const filters = payload.selected_filters.filter((name) => name !== filter.name);
+        chips.appendChild(
+          h(
+            "a",
+            {
+              class: "chip chip-active",
+              href: listHref(payload.base_url, {
+                ...smartScopeParams(payload),
+                q: payload.q,
+                filter: filters.join(","),
+                search_field: payload.search_field,
+                menu: payload.menu_id,
+                view: payload.view === "kanban" ? "kanban" : null,
+                group_by: payload.selected_group,
+                origin: payload.origin
+              })
+            },
+            `${filter.label} \xD7`
+          )
+        );
+      }
+      if (payload.selected_group) {
+        const selectedGroup = payload.search.group_bys.find(
+          (group) => group.name === payload.selected_group
+        );
+        if (selectedGroup) {
+          chips.appendChild(
+            h(
+              "a",
+              {
+                class: "chip chip-active",
+                href: listHref(payload.base_url, {
+                  ...smartScopeParams(payload),
+                  q: payload.q,
+                  filter: payload.selected_filter,
+                  search_field: payload.search_field,
+                  menu: payload.menu_id,
+                  view: payload.view === "kanban" ? "kanban" : null,
+                  group_by: null,
+                  origin: payload.origin
+                })
+              },
+              `Group: ${selectedGroup.label} \xD7`
+            )
+          );
+        }
+      }
+      if (payload.origin) {
+        chips.appendChild(
+          h("span", { class: "chip chip-active", title: "Linked documents" }, `Source: ${payload.origin}`)
+        );
+      }
+      chips.appendChild(
+        h(
+          "a",
+          {
+            class: "chip chip-clear",
+            href: listHref(payload.base_url, {
+              ...smartScopeParams(payload),
+              menu: payload.menu_id,
+              view: payload.view === "kanban" ? "kanban" : null,
+              group_by: payload.selected_group,
+              origin: payload.origin
+            })
+          },
+          "Clear search"
+        )
+      );
+      searchQuery.appendChild(chips);
     }
     return form;
   }
@@ -1594,11 +1923,14 @@
       {
         class: `btn btn-sm ${payload.view === view ? "btn-primary" : ""}`,
         href: listHref(payload.base_url, {
+          ...smartScopeParams(payload),
           q: payload.q,
           filter: payload.selected_filter,
+          search_field: payload.search_field,
           menu: payload.menu_id,
           view: view === "kanban" ? "kanban" : null,
-          group_by: payload.selected_group
+          group_by: payload.selected_group,
+          origin: payload.origin
         })
       },
       label
@@ -1608,59 +1940,80 @@
     return group;
   }
   function kanbanCards(payload, records) {
-    const grid = h("div", { class: "kanban-grid" });
+    const productCards = payload.action.res_model === "core.product_template";
+    const grid = h("div", {
+      class: `kanban-grid${productCards ? " kanban-grid-products" : ""}`
+    });
     const spec = payload.kanban;
     if (!spec) return grid;
     for (const record of records) {
       const suffix = payload.menu_id ? `?menu=${payload.menu_id}` : "";
       const card = h("a", {
-        class: "kanban-card",
+        class: `kanban-card${productCards ? " kanban-card-product" : ""}`,
         href: `${payload.base_url}/${record.id}${suffix}`
       });
       const name = String(record["name"] ?? "?");
-      card.appendChild(
-        h(
-          "span",
-          { class: "kanban-avatar", "aria-hidden": "true" },
-          (name.slice(0, 1) || "?").toUpperCase()
-        )
-      );
-      for (const field of spec.fields) {
-        const value = record[field.name];
-        if (field.name === "name") {
-          card.appendChild(h("h3", { class: "kanban-name" }, name || "(no name)"));
-        } else if (field.name === "parent_id" && value) {
-          const parent = value;
-          if (parent.name) {
-            card.appendChild(h("span", { class: "kanban-parent" }, parent.name));
-          }
-        } else if (field.name === "tag_ids" && Array.isArray(value)) {
-          const tags = h("span", { class: "kanban-tags" });
-          for (const item of value) {
-            const tag = item;
-            if (tag.name) tags.appendChild(h("span", { class: "kanban-tag" }, tag.name));
-          }
-          if (tags.childElementCount) card.appendChild(tags);
-        } else {
-          const text = displayValue(value, field.type);
-          if (text) card.appendChild(h("span", { class: "kanban-line" }, text));
-        }
-      }
-      const stats = record["statistics"];
-      const addresses = Number(stats?.addresses ?? 0);
-      const banks = Number(stats?.bank_accounts ?? 0);
-      if (addresses || banks) {
-        const footer = h("span", { class: "kanban-stats" });
-        if (addresses) {
-          footer.appendChild(
-            h("span", {}, `${addresses} address${addresses === 1 ? "" : "es"}`)
+      if (productCards) {
+        card.appendChild(
+          h("span", { class: "kanban-product-favorite", "aria-hidden": "true" }, "\u2606")
+        );
+        card.appendChild(h("h3", { class: "kanban-name" }, name || "(no name)"));
+        const stats = record["statistics"];
+        if (stats?.price_label) {
+          card.appendChild(
+            h("span", { class: "kanban-product-line" }, stats.price_label)
           );
         }
-        if (addresses && banks) {
-          footer.appendChild(h("span", { "aria-hidden": "true" }, "\xB7"));
+        if (stats?.on_hand_label) {
+          card.appendChild(
+            h("span", { class: "kanban-product-line" }, stats.on_hand_label)
+          );
         }
-        if (banks) footer.appendChild(h("span", {}, `${banks} bank`));
-        card.appendChild(footer);
+      } else {
+        card.appendChild(
+          h(
+            "span",
+            { class: "kanban-avatar", "aria-hidden": "true" },
+            (name.slice(0, 1) || "?").toUpperCase()
+          )
+        );
+        for (const field of spec.fields) {
+          const value = record[field.name];
+          if (field.name === "name") {
+            card.appendChild(h("h3", { class: "kanban-name" }, name || "(no name)"));
+          } else if (field.name === "parent_id" && value) {
+            const parent = value;
+            if (parent.name) {
+              card.appendChild(h("span", { class: "kanban-parent" }, parent.name));
+            }
+          } else if (field.name === "tag_ids" && Array.isArray(value)) {
+            const tags = h("span", { class: "kanban-tags" });
+            for (const item of value) {
+              const tag = item;
+              if (tag.name) tags.appendChild(h("span", { class: "kanban-tag" }, tag.name));
+            }
+            if (tags.childElementCount) card.appendChild(tags);
+          } else {
+            const text = displayValue(value, field.type);
+            if (text) card.appendChild(h("span", { class: "kanban-line" }, text));
+          }
+        }
+        const stats = record["statistics"];
+        const addresses = Number(stats?.addresses ?? 0);
+        const banks = Number(stats?.bank_accounts ?? 0);
+        if (addresses || banks) {
+          const footer = h("span", { class: "kanban-stats" });
+          if (addresses) {
+            footer.appendChild(
+              h("span", {}, `${addresses} address${addresses === 1 ? "" : "es"}`)
+            );
+          }
+          if (addresses && banks) {
+            footer.appendChild(h("span", { "aria-hidden": "true" }, "\xB7"));
+          }
+          if (banks) footer.appendChild(h("span", {}, `${banks} bank`));
+          card.appendChild(footer);
+        }
       }
       grid.appendChild(card);
     }
@@ -1723,12 +2076,15 @@
     if (payload.groups.length || payload.total <= payload.limit) return null;
     const pager = h("nav", { class: "pager", "aria-label": "Pagination" });
     const params = (offset) => listHref(payload.base_url, {
+      ...smartScopeParams(payload),
       offset,
       q: payload.q,
       filter: payload.selected_filter,
+      search_field: payload.search_field,
       menu: payload.menu_id,
       view: payload.view === "kanban" ? "kanban" : null,
-      group_by: payload.selected_group
+      group_by: payload.selected_group,
+      origin: payload.origin
     });
     pager.appendChild(
       payload.offset > 0 ? h("a", { class: "btn btn-sm", href: params(payload.prev_offset) }, "Previous") : h("span", { class: "btn btn-sm btn-disabled" }, "Previous")
@@ -1792,7 +2148,13 @@
             offset: Number(current.search.get("offset") ?? 0),
             menu: current.menu,
             view: current.search.get("view") ?? "",
-            group_by: current.search.get("group_by") ?? ""
+            group_by: current.search.get("group_by") ?? "",
+            origin: current.search.get("origin") ?? "",
+            smart_scope: current.search.get("smart_scope") ?? "",
+            partner_id: current.search.get("partner_id") ?? "",
+            parent_id: current.search.get("parent_id") ?? "",
+            product_id: current.search.get("product_id") ?? "",
+            move_type: current.search.get("move_type") ?? ""
           });
           if (token !== renderToken) return;
           const view = registry.get("views", "list");

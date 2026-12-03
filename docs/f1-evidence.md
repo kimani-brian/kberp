@@ -59,8 +59,9 @@ measurement is of the event under test.
 - `client/smoke.mjs` (`make smoke`) — real Chrome clicks through login, the
   build-stamp check, all five app shells and their first screens, contacts
   search and kanban, creating a contact, creating and confirming a quotation,
-  creating its invoice and posting that invoice with object buttons.
-  **22 checks passed, zero console or network errors** against the rebuilt
+  creating its invoice and posting that invoice with object buttons, and the
+  new-RFQ toolbar saving then sending from `Send RFQ`.
+  **24 checks passed, zero console or network errors** against the rebuilt
   containers.
 - `client/menus.mjs` (`make smoke-menus`) — clicks every top-bar menu button and
   every menu link in all five apps: **132 controls, zero failures**. It checks
@@ -72,20 +73,39 @@ measurement is of the event under test.
   toggle, Search, filter and group-by control on each app's primary list:
   **50 controls, zero failures**.
 - `tests/test_web.py::test_form_shows_chatter_in_a_right_hand_rail` — record
-  forms render `.form-main` plus an `aside.chatter-side`; the browser smoke also
-  checks the rail sits on the right at 1280×720 and stacks on narrow screens.
-  The same smoke step asserts record fields are Odoo-style lines (no top/side
-  border, 1 px underline, zero radius).
+  forms render `.form-main` plus an `aside.chatter-side`, a top toolbar, a
+  favourite star and Send message / Log note / Activity actions. The browser
+  smoke also checks the rail sits on the right at 1280×720, stacks on narrow
+  screens, and that record fields are Odoo-style lines (no top/side border,
+  1 px underline, zero radius). For quotations it asserts the exact stage
+  pipeline, the toolbar, the `Order Lines` tab and that the line-tax dropdown
+  opens with all seven tax options.
+- New document toolbar — `tests/test_purchase.py` asserts a brand-new RFQ
+  shows Send RFQ, Confirm Order, Print and Cancel in that order (Print follows
+  Confirm Order via the report's `after`), and that posting the form with
+  `object_action=action_send` saves the draft and sends it in one step. A
+  failed confirm on a new RFQ keeps the saved draft and returns the validation
+  message instead of leaving a blank form that would duplicate the record.
 - `tests/test_web.py::test_every_app_opens_on_its_first_menu` — Odoo-style app
   entry: `/apps/<key>` 302s to the app's first real menu action, the target
   renders, and no "Available screens", "No screens yet", "Delivery phase" or
   "Build status" copy remains. Client Dashboard/Overview actions are skipped
   to avoid a redirect loop. The build stamp is hidden when `KB_DEBUG=0`.
+- Purchase receive flow — `tests/test_purchase.py` asserts that confirming
+  stamps `date_approve` (and Set to Draft clears it), that Receive Products
+  returns the receipt form URL, and that the Receipt smart button and list are
+  filtered by the order's origin. `tests/test_purchase_billing.py` asserts the
+  PO form shows the Received column, Confirmation Date, Receive Products,
+  Vendor Bills and the origin-filtered bill link after a partial receipt. A
+  live JSON-RPC walk (PO/2026/00011 → confirm → Receive → WH/IN/00007 →
+  Validate) returned `receipt_status=full`, `qty_received=2`, a green Receipt
+  smart button, Receive Products hidden, and a `+2` quant — all on the same
+  request, with no worker wait.
 - `kberp clean-demo --yes` is now marker-based: it deletes only records written
   by the demo seeders and leaves user-created records untouched. An early
   blanket-cleanup version was removed after it deleted development records; the
   standing rule is that user data is never deleted without explicit instruction.
-- `make smoke-all` runs all three suites: **204 browser checks**. The runs also
+- `make smoke-all` runs all three suites: **206 browser checks**. The runs also
   found and fixed a real search bug: text search on views containing a many2one
   field used `ILIKE` on an integer id and returned a 500; it now resolves the
   term against the related model's display name.

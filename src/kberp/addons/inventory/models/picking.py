@@ -216,6 +216,8 @@ class Move(BaseModel):
     name = f.Char(required=True)
     qty = f.Float(default=1, string="Demand")
     done_qty = f.Float(default=0, string="Done")
+    origin_line_model = f.Char(string="Source Line Model")
+    origin_line_id = f.Integer(string="Source Line")
     uom_id = f.Many2one("core.uom", string="Unit of Measure")
     lot_id = f.Many2one("inventory.lot", string="Lot / Serial")
     package_id = f.Many2one("inventory.package", string="Package")

@@ -25,46 +25,23 @@
     <field name="type">form</field>
     <field name="arch" type="xml">
       <form string="Quotation">
-        <report name="quotation" string="Preview"/>
+        <report name="quotation" string="Preview" after="action_confirm"/>
         <header>
-          <button name="action_send" string="Send" type="object"/>
-          <button name="action_confirm" string="Confirm" type="object"/>
-          <button name="action_invoice" string="Create Invoice" type="object"/>
+          <button name="action_send" string="Send by Email" type="object" class="btn-primary"/>
+          <button name="action_confirm" string="Confirm" type="object" class="btn-primary"/>
+          <button name="action_invoice" string="Create Invoice" type="object" class="btn-primary"/>
+          <button name="action_reset" string="Set to Draft" type="object"/>
           <button name="action_lock" string="Lock" type="object"/>
           <button name="action_unlock" string="Unlock" type="object"/>
           <button name="action_cancel" string="Cancel" type="object"/>
-          <button name="action_reset" string="Reset to Draft" type="object"/>
         </header>
         <sheet>
           <group string="Quotation">
-            <field name="state" widget="status"/>
-            <field name="invoice_status" string="Invoicing"/>
-            <field name="locked"/>
+            <field name="state" widget="status" statusbar_visible="draft,sent,sale"/>
             <field name="partner_id"/>
-            <field name="pricelist_id"/>
-            <field name="currency_id"/>
             <field name="validity_date"/>
-            <field name="salesperson_id"/>
-            <field name="reference"/>
-            <field name="invoice_policy"/>
-            <field name="tag_ids"/>
-            <field name="company_id"/>
-          </group>
-          <group string="Lines">
-            <field name="order_line" widget="lines">
-              <list string="Order Lines" editable="1">
-                <field name="product_id" string="Product"/>
-                <field name="name" string="Description"/>
-                <field name="qty" string="Quantity"/>
-                <field name="uom_id" string="Unit"/>
-                <field name="price_unit" string="Unit Price"/>
-                <field name="discount" string="Discount (%)"/>
-                <field name="tax_ids" string="Taxes"/>
-                <field name="qty_delivered" string="Delivered"/>
-                <field name="qty_invoiced" string="Invoiced"/>
-                <field name="subtotal" string="Subtotal" readonly="1"/>
-              </list>
-            </field>
+            <field name="payment_term"/>
+            <field name="date_order"/>
           </group>
           <group string="Totals">
             <field name="amount_untaxed" string="Untaxed" readonly="1"/>
@@ -72,17 +49,26 @@
             <field name="amount_total" string="Total" readonly="1"/>
           </group>
           <notebook>
-            <page string="Addresses">
-              <group string="Shipping">
-                <field name="invoice_address_id"/>
-                <field name="delivery_address_id"/>
+            <page string="Order Lines">
+              <group string="Lines">
+                <field name="order_line" widget="lines">
+                  <list string="Order Lines" editable="1">
+                    <field name="product_id" string="Product"/>
+                    <field name="qty" string="Quantity"/>
+                    <field name="uom_id" string="Unit"/>
+                    <field name="price_unit" string="Unit Price"/>
+                    <field name="tax_ids" string="Taxes"/>
+                    <field name="subtotal" string="Amount" readonly="1"/>
+                  </list>
+                </field>
+              </group>
+              <group string="Terms">
+                <field name="terms"/>
               </group>
             </page>
-            <page string="Notes">
+            <page string="Other Info">
               <group string="Terms">
                 <field name="note"/>
-                <field name="date_order"/>
-                <field name="active"/>
               </group>
             </page>
           </notebook>

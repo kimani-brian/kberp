@@ -31,6 +31,7 @@ class SaleOrder(BaseModel):
     validity_date = f.Date(string="Expiration")
     salesperson_id = f.Many2one("core.user", string="Salesperson")
     reference = f.Char(string="Customer Reference")
+    terms = f.Text(string="Terms and Conditions")
     state = f.Selection(
         [
             ("draft", "Quotation"),

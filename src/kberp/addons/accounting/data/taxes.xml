@@ -15,6 +15,27 @@
     <field name="active">True</field>
   </record>
 
+  <record id="tax_vat_8" model="accounting.tax">
+    <field name="name">8%</field><field name="amount">8</field>
+    <field name="sequence">30</field><field name="active">True</field>
+  </record>
+  <record id="tax_zero_exempt" model="accounting.tax">
+    <field name="name">0% EXEMPT</field><field name="amount">0</field>
+    <field name="sequence">40</field><field name="active">True</field>
+  </record>
+  <record id="tax_withholding_2" model="accounting.tax">
+    <field name="name">2% WH</field><field name="amount">2</field>
+    <field name="sequence">50</field><field name="active">True</field>
+  </record>
+  <record id="tax_export" model="accounting.tax">
+    <field name="name">0% EXPORT</field><field name="amount">0</field>
+    <field name="sequence">60</field><field name="active">True</field>
+  </record>
+  <record id="tax_ctl_2" model="accounting.tax">
+    <field name="name">2% CTL</field><field name="amount">2</field>
+    <field name="sequence">70</field><field name="active">True</field>
+  </record>
+
 
   <record id="payment_term_net_30" model="accounting.payment_term">
     <field name="name">Net 30</field>

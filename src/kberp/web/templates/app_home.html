@@ -8,7 +8,7 @@
 <nav class="breadcrumbs" aria-label="Breadcrumb">
   {% for crumb in breadcrumbs %}
     {% if crumb.url %}<a href="{{ crumb.url }}">{{ crumb.name }}</a>
-    {% else %}<span aria-current="page">{{ crumb.name }}</span>{% endif %}
+    {% else %}<span{% if crumb.current %} aria-current="page"{% endif %}>{{ crumb.name }}</span>{% endif %}
     {% if not loop.last %}<span class="crumb-sep">/</span>{% endif %}
   {% endfor %}
 </nav>
@@ -17,7 +17,7 @@
 <section class="app-hero" style="--app-accent: {{ app_color(current_app.key) }}">
   <span class="app-hero-icon">{{ app_icon(current_app.key, 56) }}</span>
   <div>
-    <h1>{{ current_app.name }}</h1>
+    <h1>{{ page_title or current_app.name }}</h1>
   </div>
 </section>
 
@@ -32,6 +32,13 @@
       </div>
     {% endfor %}
   </div>
+  {% if dashboard.links %}
+    <div class="dashboard-links" aria-label="Quick actions">
+      {% for link in dashboard.links %}
+        <a class="dashboard-link" href="{{ link.url }}">{{ link.label }} <span aria-hidden="true">→</span></a>
+      {% endfor %}
+    </div>
+  {% endif %}
 </section>
 {% endif %}
 {% endblock %}

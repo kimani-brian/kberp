@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+import re
 
 import pytest
-from conftest import action_id, login
+from conftest import action_id, csrf_from, login
 from werkzeug.test import Client
 
 from kberp.addons.purchase.services.reports import purchase_html
@@ -89,6 +91,60 @@ def test_confirm_creates_one_receipt_and_state_changes(app: Application, env):
         invoke(env, "purchase.order", "action_confirm", order_id)
 
 
+def test_confirm_stamps_the_confirmation_date_and_reset_clears_it(env):
+    order_id = _order(env, qty=1)
+    invoke(env, "purchase.order", "action_confirm", order_id)
+    confirmed = env["purchase.order"].read([order_id])[0]
+    assert confirmed["date_approve"] is not None
+    assert confirmed["date_approve"] == confirmed["date_order"]
+    invoke(env, "purchase.order", "action_cancel", order_id)
+    invoke(env, "purchase.order", "action_reset", order_id)
+    reset = env["purchase.order"].read([order_id])[0]
+    assert reset["state"] == "draft"
+    assert reset["date_approve"] is None
+
+
+def test_receive_opens_the_receipt_created_for_the_order(env):
+    order_id = _order(env, qty=2)
+    invoke(env, "purchase.order", "action_confirm", order_id)
+    order = env["purchase.order"].read([order_id])[0]
+    picking_id = env["inventory.picking"].search([("origin", "=", order["name"])])[0]
+    result = invoke(env, "purchase.order", "action_receive", order_id)
+    receipts = action_id(env, "inventory.action_receipt")
+    assert result["url"] == f"/apps/inventory/action/{receipts}/{picking_id}"
+
+
+def test_po_form_receipt_smart_button_filters_the_receipt_list(admin, env):
+    from urllib.parse import quote
+
+    first = _order(env, qty=2)
+    second = _order(env, qty=3)
+    invoke(env, "purchase.order", "action_confirm", first)
+    invoke(env, "purchase.order", "action_confirm", second)
+    first_name = env["purchase.order"].read([first])[0]["name"]
+    second_name = env["purchase.order"].read([second])[0]["name"]
+    first_receipt = env["inventory.picking"].read(
+        env["inventory.picking"].search([("origin", "=", first_name)])
+    )[0]["name"]
+    second_receipt = env["inventory.picking"].read(
+        env["inventory.picking"].search([("origin", "=", second_name)])
+    )[0]["name"]
+
+    aid = action_id(env, RFQ)
+    page = admin.get(f"/apps/purchase/action/{aid}/{first}").get_data(as_text=True)
+    assert "<span>Receipt</span>" in page
+    assert f"origin={quote(first_name)}" in page
+    assert "Confirm Order" not in page  # confirmed orders show business actions only
+
+    receipts = action_id(env, "inventory.action_receipt")
+    filtered = admin.get(
+        f"/apps/inventory/action/{receipts}?origin={quote(first_name)}"
+    ).get_data(as_text=True)
+    assert first_receipt in filtered
+    assert second_receipt not in filtered
+    assert f"Source: {first_name}" in filtered
+
+
 def test_confirm_rolls_back_when_receipt_fails(app: Application, env, monkeypatch):
     from kberp.addons.purchase.services import orders
 
@@ -135,8 +191,67 @@ def test_printable_order_includes_vendor_and_lines(admin: Client, env):
     aid = action_id(env, RFQ)
     page = admin.get(f"/apps/purchase/action/{aid}/{order_id}").get_data(as_text=True)
     assert "Print" in page
-    assert ">Confirm<" in page
+    assert "Confirm Order" in page
     assert "/report/quotation" in page
+
+
+def test_new_rfq_toolbar_shows_odoo_action_buttons(admin: Client, env):
+    aid = action_id(env, RFQ)
+    page = admin.get(f"/apps/purchase/action/{aid}/new").get_data(as_text=True)
+    for label in ("Send RFQ", "Confirm Order", "Print", "Cancel"):
+        assert label in page
+    # Print follows Confirm Order and precedes Cancel, as the report's `after`
+    # attribute declares.
+    assert page.index("Send RFQ") < page.index("Confirm Order")
+    assert page.index("Confirm Order") < page.index("Print") < page.index("Cancel")
+
+
+def test_new_rfq_button_saves_then_acts(admin: Client, env):
+    aid = action_id(env, RFQ)
+    base = f"/apps/purchase/action/{aid}"
+    token = csrf_from(admin, base + "/new")
+    response = admin.post(
+        base + "/new",
+        data={
+            "csrf_token": token,
+            "partner_id": str(_vendor(env)),
+            "object_action": "action_send",
+        },
+    )
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    assert re.fullmatch(re.escape(base) + r"/\d+", location)
+    order_id = int(location.rsplit("/", 1)[1])
+    assert env["purchase.order"].read([order_id])[0]["state"] == "sent"
+
+
+def test_new_rfq_confirm_failure_keeps_the_saved_draft(admin: Client, env):
+    aid = action_id(env, RFQ)
+    token = csrf_from(admin, "/apps")
+    response = admin.post(
+        "/web/rpc",
+        data=json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "view.save",
+                "params": {
+                    "app": "purchase",
+                    "action_id": aid,
+                    "id": None,
+                    "values": {"partner_id": _vendor(env)},
+                    "object_action": "action_confirm",
+                },
+            }
+        ),
+        content_type="application/json",
+        headers={"X-CSRF-Token": token},
+    )
+    result = response.get_json()["result"]
+    assert result["ok"] is False
+    assert "at least one order line" in result["message"]
+    order = env["purchase.order"].read([result["record_id"]])[0]
+    assert order["state"] == "draft"
 
 
 def test_purchase_screens_are_available(admin: Client, env):

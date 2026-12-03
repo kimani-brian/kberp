@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from ....env import Env
 from ....orm.model import ValidationError
 from ...accounting.services.api import create_invoice as new_invoice
+from ...inventory.services.api import related_pickings
 
 
 def _ids(value: Any) -> list[int]:
@@ -21,6 +23,39 @@ def _number(value: Any) -> float:
     if value in (None, ""):
         return 0.0
     return float(value)
+
+
+def _line_quantities(
+    lines: list[dict[str, Any]], documents: list[dict[str, Any]], quantity_field: str
+) -> dict[int, float]:
+    """Attribute linked quantities to their source line and distribute legacy rows."""
+    line_ids = {line["id"] for line in lines}
+    quantities: defaultdict[int, float] = defaultdict(float)
+    unlinked: defaultdict[int, float] = defaultdict(float)
+    for document in documents:
+        quantity = _number(document[quantity_field])
+        line_id = document.get("origin_line_id")
+        if document.get("origin_line_model") == "sales.order_line" and line_id in line_ids:
+            quantities[int(line_id)] += quantity
+            continue
+        product_id = (document.get("product_id") or {}).get("id")
+        if product_id:
+            unlinked[int(product_id)] += quantity
+
+    for line in lines:
+        product_id = (line.get("product_id") or {}).get("id")
+        if not product_id or unlinked[product_id] <= 0:
+            continue
+        remaining_on_line = max(_number(line["qty"]) - quantities[line["id"]], 0)
+        allocated = min(unlinked[product_id], remaining_on_line)
+        quantities[line["id"]] += allocated
+        unlinked[product_id] -= allocated
+    for line in reversed(lines):
+        product_id = (line.get("product_id") or {}).get("id")
+        if product_id and unlinked[product_id] > 0:
+            quantities[line["id"]] += unlinked[product_id]
+            unlinked[product_id] = 0
+    return dict(quantities)
 
 
 def recompute(env: Env, order_ids: list[int]) -> None:
@@ -42,8 +77,11 @@ def recompute(env: Env, order_ids: list[int]) -> None:
 
     for order in order_model.read(order_ids):
         lines = line_model.read([row["id"] for row in order.get("order_line", [])])
-        pickings = picking_model.search(
-            [("origin", "=", order["name"]), ("state", "=", "done")]
+        all_pickings = related_pickings(safe_env, origin=order["name"], picking_type="out")
+        pickings = (
+            picking_model.search([("id", "in", all_pickings), ("state", "=", "done")])
+            if all_pickings
+            else []
         )
         invoices = invoice_model.search(
             [
@@ -64,21 +102,14 @@ def recompute(env: Env, order_ids: list[int]) -> None:
             if invoices
             else []
         )
+        delivered_by_line = _line_quantities(lines, stock_moves, "done_qty")
+        invoiced_by_line = _line_quantities(lines, invoice_lines, "qty")
         total_delivered = 0.0
         total_invoiced = 0.0
         over_invoiced = False
         for line in lines:
-            product_id = (line.get("product_id") or {}).get("id")
-            delivered = sum(
-                _number(move["done_qty"])
-                for move in stock_moves
-                if (move.get("product_id") or {}).get("id") == product_id
-            )
-            invoiced = sum(
-                _number(item["qty"])
-                for item in invoice_lines
-                if (item.get("product_id") or {}).get("id") == product_id
-            )
+            delivered = delivered_by_line.get(line["id"], 0.0)
+            invoiced = invoiced_by_line.get(line["id"], 0.0)
             total_delivered += delivered
             total_invoiced += invoiced
             if invoiced > _number(line["qty"]) + 0.0001:
@@ -139,6 +170,8 @@ def create_invoice(env: Env, order_id: int) -> dict[str, Any]:
                 "qty": remaining,
                 "price_unit": line["price_unit"],
                 "tax_ids": [tax["id"] for tax in line.get("tax_ids") or []],
+                "origin_line_model": "sales.order_line",
+                "origin_line_id": line["id"],
             }
         )
     if not invoice_lines:

@@ -68,8 +68,15 @@ class PurchaseOrder(BaseModel):
     payment_term = f.Char(string="Payment Terms")
     buyer_id = f.Many2one("core.user", string="Buyer")
     expected_date = f.Date(string="Expected Arrival")
+    order_deadline = f.Datetime(
+        string="Order Deadline",
+        default=lambda: dt.datetime.now(dt.UTC) + dt.timedelta(days=7),
+    )
+    ask_confirmation = f.Boolean(default=False, string="Ask confirmation")
+    deliver_to = f.Many2one("inventory.location", string="Deliver To")
     incoterm = f.Char(string="Incoterm")
     reference = f.Char(string="Vendor Reference")
+    terms = f.Text(string="Terms and Conditions")
     origin = f.Char(string="Source Document", index=True)
     agreement_id = f.Many2one("purchase.agreement", string="Agreement", index=True)
     approval_state = f.Selection(
@@ -96,6 +103,7 @@ class PurchaseOrder(BaseModel):
         required=True,
     )
     date_order = f.Datetime(string="Order Date")
+    date_approve = f.Datetime(string="Confirmation Date", index=True)
     amount_untaxed = f.Monetary(default=0, string="Untaxed")
     amount_tax = f.Monetary(default=0, string="Taxes")
     amount_total = f.Monetary(default=0, string="Total")
@@ -264,6 +272,7 @@ class PurchaseOrderLine(BaseModel):
     name = f.Char(required=True)
     qty = f.Float(default=1, string="Quantity")
     uom_id = f.Many2one("core.uom", string="Unit of Measure")
+    analytic_distribution = f.Char(string="Analytic Distribution")
     price_unit = f.Monetary(default=0, string="Unit Price")
     tax_ids = f.Many2many("accounting.tax", string="Taxes")
     subtotal = f.Monetary(default=0, string="Subtotal")

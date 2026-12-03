@@ -116,6 +116,14 @@ def search_spec(model, arch: ET.Element) -> dict[str, Any]:
         if not name:
             continue
         meta = _meta(model, name)
+        definition = model._fields.get(name)
+        if getattr(definition, "type", "") not in {
+            "char",
+            "text",
+            "selection",
+            "many2one",
+        }:
+            continue
         search_fields.append({"name": name, "label": node.get("string") or meta["string"]})
     filters = []
     for node in arch.findall("filter"):
@@ -194,11 +202,20 @@ def form_spec(env, model, arch: ET.Element, values: dict[str, Any]) -> dict[str,
             buttons.append(
                 {
                     "name": name,
-                    "label": node.get("string") or name.replace("action_", "").replace("_", " ").title(),
+                    "label": node.get("string")
+                    or name.replace("action_", "").replace("_", " ").title(),
+                    "class": node.get("class") or "",
+                    "group": node.get("group") or "main",
                 }
             )
     reports = [
-        {"name": node.get("name"), "label": node.get("string") or node.get("name")}
+        {
+            "name": node.get("name"),
+            "label": node.get("string") or node.get("name"),
+            # Odoo keeps Print between the order buttons and Cancel. `after`
+            # names the button the report should follow in the toolbar.
+            "after": node.get("after") or "",
+        }
         for node in arch.findall("report")
         if node.get("name")
     ]
@@ -224,6 +241,11 @@ def form_spec(env, model, arch: ET.Element, values: dict[str, Any]) -> dict[str,
             if field["widget"] == "status" and field["type"] == "selection":
                 options = field["options"]
                 terminal = {"cancel", "done"}
+                visible = {
+                    value.strip()
+                    for value in (field.get("statusbar_visible") or "").split(",")
+                    if value.strip()
+                }
                 stages = []
                 current_index = next(
                     (
@@ -235,6 +257,8 @@ def form_spec(env, model, arch: ET.Element, values: dict[str, Any]) -> dict[str,
                 )
                 for index, option in enumerate(options):
                     if option["value"] in terminal:
+                        continue
+                    if visible and option["value"] not in visible:
                         continue
                     if current_index < 0:
                         state = "todo"
@@ -270,6 +294,12 @@ def form_spec(env, model, arch: ET.Element, values: dict[str, Any]) -> dict[str,
         for page in pages
     ]
     pages = [page for page in pages if page["groups"]]
+    # The Products / Order Lines tab is the line grid itself: no inner panel
+    # heading and no field label may sit between the tab and the table.
+    for spec_page in pages:
+        if spec_page["title"] in ("Products", "Order Lines"):
+            for page_group in spec_page["groups"]:
+                page_group["title"] = ""
     return {
         "string": arch.get("string") or model._description,
         "buttons": buttons,
@@ -292,10 +322,16 @@ def _field_spec(env, model, node: ET.Element, values: dict[str, Any]) -> dict[st
         "label": node.get("string") or meta["string"],
         "type": meta["type"],
         "widget": node.get("widget") or "",
+        "statusbar_visible": node.get("statusbar_visible") or "",
         "required": bool(meta.get("required")),
         "readonly": bool(meta.get("readonly")) or node.get("readonly") == "1",
         "options": [],
-        "value": raw if meta["type"] == "one2many" else _plain_value(raw),
+        "value": raw if meta["type"] == "one2many" else _form_value(raw, meta["type"]),
+        "display": (
+            ""
+            if meta["type"] in ("one2many", "many2many")
+            else format_value(raw, meta["type"], meta)
+        ),
         "rows": node.get("rows") or 3,
     }
     if meta["type"] == "selection":
@@ -304,7 +340,18 @@ def _field_spec(env, model, node: ET.Element, values: dict[str, Any]) -> dict[st
         relation = meta["relation"]
         ids = env[relation].search([], limit=M2O_LIMIT)
         labels = env[relation].name_by_ids(ids)
-        spec["options"] = [{"value": rid, "label": labels.get(rid, str(rid))} for rid in ids]
+        rates: dict[int, float] = {}
+        if relation == "accounting.tax":
+            for row in env[relation].read(ids):
+                rates[int(row["id"])] = float(row.get("amount") or 0)
+        spec["options"] = [
+            {
+                "value": rid,
+                "label": labels.get(rid, str(rid)),
+                "rate": rates.get(int(rid), 0),
+            }
+            for rid in ids
+        ]
     elif meta["type"] == "one2many":
         comodel = env[meta["relation"]]
         subview = node.find("list")
@@ -315,11 +362,27 @@ def _field_spec(env, model, node: ET.Element, values: dict[str, Any]) -> dict[st
                 _field_spec(env, comodel, sub_nodes[column["name"]], {})
                 for column in columns
             ]
+            for subfield in spec["subfields"]:
+                if subfield["name"] == "tax_ids":
+                    subfield["widget"] = "tax"
         else:
             spec["subfields"] = []
         spec["lines"] = raw or []
         spec["editable"] = (subview.get("editable") if subview is not None else None) == "1"
     return spec
+
+
+def _form_value(value: Any, field_type: str) -> Any:
+    """Values safe for HTML date inputs and compact enough to display."""
+    if field_type == "datetime" and isinstance(value, dt.datetime):
+        return value.strftime("%Y-%m-%dT%H:%M")
+    if field_type == "datetime" and isinstance(value, str):
+        return value.replace(" ", "T")[:16]
+    if field_type == "date" and isinstance(value, dt.date):
+        return value.strftime("%Y-%m-%d")
+    if field_type == "date" and isinstance(value, str):
+        return value[:10]
+    return _plain_value(value)
 
 
 def _plain_value(value: Any) -> Any:
@@ -354,6 +417,10 @@ def _parse_line_form(spec: dict[str, Any], form: Any, name: str) -> list[dict[st
         if row_id.isdigit():
             line["id"] = int(row_id)
         for sub in spec.get("subfields", []):
+            if sub["readonly"]:
+                # Amounts, received quantities and other derived columns are
+                # rendered as text; they must never be written back as blank.
+                continue
             field_name = sub["name"]
             key = f"{name}[{row_id}][{field_name}]"
             line[field_name] = _coerce_line_value(sub, form, key, fields.get(field_name))
@@ -498,6 +565,10 @@ def format_value(value: Any, field_type: str, meta: dict[str, Any] | None = None
         return dict(meta.get("selection", [])).get(value, str(value))
     if isinstance(value, dt.datetime):
         return value.strftime("%Y-%m-%d %H:%M")
+    if field_type == "datetime" and isinstance(value, str):
+        return value.replace("T", " ")[:16]
     if isinstance(value, dt.date):
         return value.strftime("%Y-%m-%d")
+    if field_type == "date" and isinstance(value, str):
+        return value[:10]
     return str(value)

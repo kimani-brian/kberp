@@ -83,13 +83,20 @@ class Compiler:
         else:
             raise DomainError(f"invalid leaf: {leaf!r}")
 
+        if not isinstance(name, str):
+            raise DomainError(f"invalid field name: {name!r}")
+        if "." in name:
+            return self._related_leaf(name, op, value)
+
         field = self.model._fields.get(name)
         if op in ("child_of", "parent_of"):
             return self._hierarchy(field, op, value)
         if isinstance(field, f.Many2many):
             return self._many2many(field, op, value)
         column = self._column(name)
+        return self._scalar_leaf(column, field, op, value)
 
+    def _scalar_leaf(self, column: str, field: Any, op: str, value: Any) -> str:
         # In Odoo a `False` compared against a many2one means "no value".
         if value is False and field is not None and field.type != "boolean":
             value = None
@@ -118,6 +125,63 @@ class Compiler:
             return f"{column} {sql_op} %s"
         self.params.append(value)
         return f"{column} {sql_op} %s"
+
+    def _related_leaf(self, name: str, op: str, value: Any) -> str:
+        parts = name.split(".")
+        if any(not part for part in parts):
+            raise DomainError(f"invalid related field path: {name!r}")
+
+        model = self.model
+        relations: list[tuple[Any, Any]] = []
+        for part in parts[:-1]:
+            field = model._fields.get(part)
+            if not isinstance(field, f.Many2one):
+                raise DomainError(f"{model._name}.{part} is not a many2one relation")
+            related_model = model.env[field.comodel]
+            relations.append((field, related_model))
+            model = related_model
+
+        field_name = parts[-1]
+        field = model._fields.get(field_name)
+        if field is None:
+            raise DomainError(f"{model._name} has no field {field_name!r}")
+        if isinstance(field, f.Many2many):
+            raise DomainError("related many2many domain paths are not supported")
+        if op in ("child_of", "parent_of"):
+            raise DomainError("hierarchy operators on related fields are not supported")
+
+        aliases = [f"domain_rel_{index}" for index in range(len(relations))]
+        from_sql = self._table_sql(relations[0][1]) + f' AS "{aliases[0]}"'
+        for index in range(1, len(relations)):
+            previous_alias = aliases[index - 1]
+            alias = aliases[index]
+            relation_field = relations[index][0]
+            from_sql += (
+                " JOIN "
+                + self._table_sql(relations[index][1])
+                + f' AS "{alias}" ON "{previous_alias}"."{relation_field.name}"'
+                + f' = "{alias}".id'
+            )
+
+        first_field = relations[0][0]
+        outer_table = self._table_sql(self.model)
+        conditions = [
+            f'{outer_table}."{first_field.name}" = "{aliases[0]}".id'
+        ]
+        predicate = self._scalar_leaf(
+            f'"{aliases[-1]}"."{field_name}"', field, op, value
+        )
+        conditions.append(predicate)
+        return (
+            f"EXISTS (SELECT 1 FROM {from_sql} "
+            f"WHERE {' AND '.join(conditions)})"
+        )
+
+    @staticmethod
+    def _table_sql(model: Any) -> str:
+        schema = (model._schema or "core").replace('"', '""')
+        table = model.table_name().replace('"', '""')
+        return f'"{schema}"."{table}"'
 
     def _in(self, column: str, op: str, value: Any) -> str:
         if value is None:

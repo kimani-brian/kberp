@@ -82,13 +82,38 @@ def test_move_requires_a_product(env):
 
 
 def test_receipt_creates_quant_and_reconciles(app: Application, env):
+    product = _new_product(env)
     with app.db.transaction():
-        picking_id = _receive(env)
+        picking_id = _receive(env, product=product)
         api.validate(env, picking_id)
     assert env["inventory.picking"].read([picking_id])[0]["state"] == "done"
-    assert api.available_qty(env, _product(env), _location(env, "inventory.location_stock")) == 100
+    assert api.available_qty(env, product, _location(env, "inventory.location_stock")) == 100
     assert api.reconcile(env) == []
     assert env["platform.outbox_event"].search([("event_type", "=", "inventory.picking.validated")])
+
+
+def test_moves_history_done_filter_traverses_picking_state(app: Application, env):
+    product = _new_product(env)
+    draft_picking = _receive(env, product=product)
+    with app.db.transaction():
+        done_picking = _receive(env, product=product)
+        api.validate(env, done_picking)
+
+    move_model = env["inventory.move"]
+    done_moves = move_model.search([("picking_id.state", "=", "done")])
+    assert done_moves
+    done_picking_moves = move_model.search([("picking_id", "=", done_picking)])
+    draft_picking_moves = move_model.search([("picking_id", "=", draft_picking)])
+    assert set(done_picking_moves).issubset(done_moves)
+    assert not set(draft_picking_moves).intersection(done_moves)
+
+    action = action_id(env, "inventory.action_moves_history")
+    payload = app._list_payload(env, "inventory", action, filter_name="done")
+    visible_picking_ids = {
+        row["picking_id"]["id"] for row in payload["records"] if row["picking_id"]
+    }
+    assert done_picking in visible_picking_ids
+    assert draft_picking not in visible_picking_ids
 
 
 def test_reservation_and_negative_stock_guard(app: Application, env):

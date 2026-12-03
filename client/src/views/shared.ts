@@ -8,7 +8,9 @@ export function breadcrumbs(items: Breadcrumb[]): HTMLElement {
     if (crumb.url) {
       nav.appendChild(h("a", { href: crumb.url }, crumb.name));
     } else {
-      nav.appendChild(h("span", { "aria-current": "page" }, crumb.name));
+      nav.appendChild(
+        h("span", crumb.current ? { "aria-current": "page" } : {}, crumb.name),
+      );
     }
     if (index < items.length - 1) {
       nav.appendChild(h("span", { class: "crumb-sep" }, "/"));

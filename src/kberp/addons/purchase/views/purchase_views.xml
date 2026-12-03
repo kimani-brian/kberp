@@ -24,50 +24,29 @@
     <field name="type">form</field>
     <field name="arch" type="xml">
       <form string="Request for Quotation">
-        <report name="quotation" string="Print"/>
+        <report name="quotation" string="Print" after="action_confirm"/>
         <header>
-          <button name="action_send" string="Send" type="object"/>
-          <button name="action_confirm" string="Confirm" type="object"/>
-          <button name="action_approve" string="Approve" type="object"/>
+          <button name="action_send" string="Send RFQ" type="object" class="btn-primary"/>
+          <button name="action_confirm" string="Confirm Order" type="object" class="btn-primary"/>
+          <button name="action_approve" string="Approve Order" type="object" class="btn-primary"/>
           <button name="action_reject" string="Reject" type="object"/>
-          <button name="action_create_bill" string="Create Bill" type="object"/>
+          <button name="action_receive" string="Receive Products" type="object" class="btn-primary"/>
+          <button name="action_create_bill" string="Create Bill" type="object" class="btn-primary"/>
+          <button name="action_reset" string="Set to Draft" type="object"/>
           <button name="action_lock" string="Lock" type="object"/>
           <button name="action_unlock" string="Unlock" type="object"/>
           <button name="action_cancel" string="Cancel" type="object"/>
         </header>
         <sheet>
           <group string="Quotation">
-            <field name="state" widget="status"/>
+            <field name="state" widget="status" statusbar_visible="draft,sent,purchase"/>
             <field name="partner_id"/>
-            <field name="currency_id"/>
-            <field name="payment_term"/>
-            <field name="buyer_id"/>
-            <field name="expected_date"/>
-            <field name="incoterm"/>
             <field name="reference"/>
-            <field name="agreement_id"/>
-            <field name="approval_state"/>
-            <field name="approved_by"/>
-            <field name="approved_date"/>
-            <field name="bill_control"/>
-            <field name="warning"/>
-            <field name="company_id"/>
-          </group>
-          <group string="Lines">
-            <field name="order_line" widget="lines">
-              <list string="Order Lines" editable="1">
-                <field name="product_id" string="Product"/>
-                <field name="name" string="Description"/>
-                <field name="qty" string="Quantity"/>
-                <field name="uom_id" string="Unit"/>
-                <field name="price_unit" string="Unit Price"/>
-                <field name="tax_ids" string="Taxes"/>
-                <field name="lead_time" string="Lead Time"/>
-                <field name="qty_received" string="Received"/>
-                <field name="qty_billed" string="Billed"/>
-                <field name="subtotal" string="Subtotal"/>
-              </list>
-            </field>
+            <field name="currency_id"/>
+            <field name="order_deadline"/>
+            <field name="expected_date"/>
+            <field name="ask_confirmation"/>
+            <field name="deliver_to"/>
           </group>
           <group string="Totals">
             <field name="amount_untaxed" string="Untaxed" readonly="1"/>
@@ -75,18 +54,37 @@
             <field name="amount_total" string="Total" readonly="1"/>
           </group>
           <notebook>
-            <page string="Status">
-              <group string="Follow-up">
-                <field name="receipt_status" string="Receipt"/>
-                <field name="invoice_status" string="Billing"/>
-                <field name="qty_received" string="Received"/>
-                <field name="qty_billed" string="Billed"/>
+            <page string="Products">
+              <group string="Products">
+                <field name="order_line" widget="lines">
+                  <list string="Products" editable="1">
+                    <field name="product_id" string="Product"/>
+                    <field name="analytic_distribution" string="Analytic Distribution"/>
+                    <field name="qty" string="Quantity"/>
+                    <field name="qty_received" string="Received" readonly="1"/>
+                    <field name="uom_id" string="Unit"/>
+                    <field name="price_unit" string="Unit Price"/>
+                    <field name="tax_ids" string="Taxes"/>
+                    <field name="subtotal" string="Amount" readonly="1"/>
+                  </list>
+                </field>
+              </group>
+              <group string="Terms">
+                <field name="terms"/>
               </group>
             </page>
-            <page string="Notes">
+            <page string="Other Information">
+              <group string="Order Information">
+                <field name="date_approve" readonly="1"/>
+                <field name="date_order" readonly="1"/>
+                <field name="origin"/>
+                <field name="incoterm"/>
+                <field name="buyer_id"/>
+                <field name="payment_term"/>
+                <field name="receipt_status" readonly="1"/>
+              </group>
               <group string="Terms">
                 <field name="note"/>
-                <field name="active"/>
               </group>
             </page>
           </notebook>
